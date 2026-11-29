@@ -37,10 +37,12 @@ class AnomalyControllerTest {
     @Test
     void requiresIdentityAndRejectsTenantOverridesUnknownAndRepeatedFilters() throws Exception {
         mvc.perform(get("/api/v1/anomalies").header("X-Tenant-Id", "tenant"))
-                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.status").value(401));
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.instance").value("/api/v1/anomalies"));
         for (String name : new String[] {"tenantId", "tenant_id", "sort"}) {
             mvc.perform(get("/api/v1/anomalies").principal(() -> "tenant").param(name, "other"))
-                    .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control", "no-store"));
+                    .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.instance").value("/api/v1/anomalies"));
         }
         mvc.perform(get("/api/v1/anomalies").principal(() -> "tenant").param("severity", "WARNING", "CRITICAL"))
                 .andExpect(status().isBadRequest());
@@ -56,7 +58,8 @@ class AnomalyControllerTest {
         for (int i = 0; i < 2; i++) {
             mvc.perform(get("/api/v1/anomalies").principal(() -> "tenant"))
                     .andExpect(status().isServiceUnavailable()).andExpect(header().string("Cache-Control", "no-store"))
-                    .andExpect(jsonPath("$.detail").value("Anomalies are temporarily unavailable."));
+                    .andExpect(jsonPath("$.detail").value("Anomalies are temporarily unavailable."))
+                    .andExpect(jsonPath("$.instance").value("/api/v1/anomalies"));
         }
     }
 }
