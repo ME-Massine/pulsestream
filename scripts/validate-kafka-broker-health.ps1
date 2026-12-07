@@ -7,6 +7,7 @@ param(
     [string] $KafkaClusterName = "pulsestream",
     [int] $ExpectedBrokerCount = 3,
     [int] $BootstrapPort = 9092,
+    [Parameter(Mandatory)] [string] $KafkaUserSecret,
     # Image used for the throwaway client pods that exercise the cluster from
     # outside the broker pods. Kept on the same Strimzi/Kafka version as the
     # cluster so the Kafka CLI always matches the brokers.
@@ -93,6 +94,8 @@ function Invoke-KafkaCli {
         -Namespace $Namespace `
         -PodName "kafka-validation-$Purpose-$runId" `
         -Image $ClientImage `
+        -KafkaUserSecret $KafkaUserSecret `
+        -KafkaClusterName $KafkaClusterName `
         -TimeoutSeconds $TimeoutSeconds `
         -Command $Command
 }
@@ -162,7 +165,7 @@ $perBrokerCommand = New-ShellCommand -Values @{
     ADDRESSES = ($brokerAddresses | ForEach-Object { "'$_'" }) -join " "
 } -Template @'
 for address in {{ADDRESSES}}; do
-  cluster_id="$({{BIN}}/kafka-cluster.sh cluster-id --bootstrap-server "$address" 2>/dev/null | sed -n 's/^Cluster ID: *//p')"
+  cluster_id="$({{BIN}}/kafka-cluster.sh cluster-id --command-config /tmp/pulsestream-kafka.properties --bootstrap-server "$address" 2>/dev/null | sed -n 's/^Cluster ID: *//p')"
   if [ -n "$cluster_id" ]; then
     echo "BROKER-OK $address $cluster_id"
   else
@@ -217,7 +220,7 @@ try {
         RF         = $probeReplicationFactor
         MIN_ISR    = $probeMinInsyncReplicas
     } -Template @'
-{{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --create --topic {{TOPIC}} \
+{{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --create --topic {{TOPIC}} \
   --partitions {{PARTITIONS}} --replication-factor {{RF}} \
   --config min.insync.replicas={{MIN_ISR}} 2>&1
 '@)
@@ -236,7 +239,7 @@ try {
         BOOTSTRAP = $bootstrapAddress
         TOPIC     = $probeTopic
     } -Template @'
-{{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --describe --topic {{TOPIC}} 2>&1
+{{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --topic {{TOPIC}} 2>&1
 '@)
 
     Confirm-Condition -Permanent `
@@ -277,7 +280,7 @@ try {
         TOPIC     = $probeTopic
         PAYLOADS  = ($probeMessages -join "\n") + "\n"
     } -Template @'
-printf '{{PAYLOADS}}' | {{BIN}}/kafka-console-producer.sh \
+printf '{{PAYLOADS}}' | {{BIN}}/kafka-console-producer.sh --producer.config /tmp/pulsestream-kafka.properties \
   --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} \
   --producer-property acks=all 2>&1
 '@)
@@ -299,7 +302,7 @@ printf '{{PAYLOADS}}' | {{BIN}}/kafka-console-producer.sh \
         COUNT      = $ProbeMessageCount
         TIMEOUT_MS = $ConsumeTimeoutMs
     } -Template @'
-{{BIN}}/kafka-console-consumer.sh --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} \
+{{BIN}}/kafka-console-consumer.sh --consumer.config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} \
   --group {{GROUP}} --from-beginning --max-messages {{COUNT}} --timeout-ms {{TIMEOUT_MS}} \
   --consumer-property enable.auto.commit=true 2>&1
 '@)
@@ -327,7 +330,7 @@ printf '{{PAYLOADS}}' | {{BIN}}/kafka-console-producer.sh \
         BOOTSTRAP = $bootstrapAddress
         GROUP     = $probeGroup
     } -Template @'
-{{BIN}}/kafka-consumer-groups.sh --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} 2>&1
+{{BIN}}/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} 2>&1
 '@)
 
     Confirm-Condition -Permanent `
@@ -366,9 +369,9 @@ printf '{{PAYLOADS}}' | {{BIN}}/kafka-console-producer.sh \
         BOOTSTRAP = $bootstrapAddress
     } -Template @'
 echo "===UNDER-REPLICATED==="
-{{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --describe --under-replicated-partitions 2>&1
+{{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --under-replicated-partitions 2>&1
 echo "===UNAVAILABLE==="
-{{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --describe --unavailable-partitions 2>&1
+{{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --unavailable-partitions 2>&1
 '@)
 
     Confirm-Condition -Permanent `
@@ -401,12 +404,12 @@ echo "===UNAVAILABLE==="
         TOPIC     = $probeTopic
         GROUP     = $probeGroup
     } -Template @'
-if {{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --list 2>/dev/null | grep -qx '{{TOPIC}}'; then
-  {{BIN}}/kafka-topics.sh --bootstrap-server {{BOOTSTRAP}} --delete --topic {{TOPIC}} 2>&1 \
+if {{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --list 2>/dev/null | grep -qx '{{TOPIC}}'; then
+  {{BIN}}/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --delete --topic {{TOPIC}} 2>&1 \
     || echo "CLEANUP-FAIL topic {{TOPIC}}"
 fi
-if {{BIN}}/kafka-consumer-groups.sh --bootstrap-server {{BOOTSTRAP}} --list 2>/dev/null | grep -qx '{{GROUP}}'; then
-  {{BIN}}/kafka-consumer-groups.sh --bootstrap-server {{BOOTSTRAP}} --delete --group {{GROUP}} 2>&1 \
+if {{BIN}}/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --list 2>/dev/null | grep -qx '{{GROUP}}'; then
+  {{BIN}}/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --delete --group {{GROUP}} 2>&1 \
     || echo "CLEANUP-FAIL group {{GROUP}}"
 fi
 # The markers above carry the verdict, so a failed delete does not abort the
@@ -565,9 +568,9 @@ if ($ServiceNames -contains $ProcessorServiceName) {
                 GROUP     = $ProcessorConsumerGroup
             } -Template @'
 echo "===STATE==="
-{{BIN}}/kafka-consumer-groups.sh --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} --state 2>&1
+{{BIN}}/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} --state 2>&1
 echo "===MEMBERS==="
-{{BIN}}/kafka-consumer-groups.sh --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} --members 2>&1
+{{BIN}}/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server {{BOOTSTRAP}} --describe --group {{GROUP}} --members 2>&1
 '@)
 
             Confirm-Condition `

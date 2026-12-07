@@ -81,17 +81,7 @@ The `TARGETS` column shows current-vs-target CPU, and `REPLICAS` shows the curre
 kubectl describe hpa telemetry-processor
 ```
 
-Confirm the consumer group actually redistributed partitions after a scale event — a new replica that holds no partition is doing no work:
-
-```bash
-kubectl run kafka-group-check --rm -it --restart=Never \
-  --image quay.io/strimzi/kafka:1.1.0-kafka-4.3.0 -- \
-  bin/kafka-consumer-groups.sh \
-    --bootstrap-server pulsestream-kafka-bootstrap:9092 \
-    --group telemetry-processor --describe
-```
-
-Each `CONSUMER-ID` in that output owns one partition. Three replicas should show three distinct consumers with one partition each; a replica missing from the list is a replica past the ceiling.
+Confirm group membership after scaling with the authenticated broker health validator. See the [production credentials runbook](../kafka/production-credentials.md) for its temporary Kafka identity.
 
 ## Validating the configuration
 

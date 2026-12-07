@@ -12,12 +12,11 @@ This directory contains the Architecture Decision Records (ADRs) for PulseStream
 - [ADR 0006: Use Java 25 LTS as the runtime baseline](./0006-java-25-runtime-baseline.md)
 - [ADR 0007: Version JSON Kafka contracts with JSON Schema](./0007-json-event-contracts.md)
 - [ADR 0008: Device ordering and durable bounded anomaly state](./0008-durable-anomaly-state.md)
-
 - [ADR 0009: Recover delivery through a PostgreSQL outbox](./0009-transactional-delivery-outbox.md)
+- [ADR 0010: Authoritative replay classification](0010-authoritative-replay-classification.md)
+- [ADR 0011: Kafka TLS and production credential delivery](0011-kafka-tls-and-sealed-secrets.md)
 
 ## Purpose
 
 ADRs capture important architectural decisions, their context, and their consequences.
 They provide historical traceability for why the system was designed the way it was.
-
-- [ADR 0010: Authoritative replay classification](0010-authoritative-replay-classification.md)

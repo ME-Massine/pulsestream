@@ -27,7 +27,7 @@
 # generators behind.
 #
 #   pwsh -File scripts/validate-autoscaling-behavior.ps1
-#   pwsh -File scripts/validate-autoscaling-behavior.ps1 -Service telemetry-processor
+#   pwsh -File scripts/validate-autoscaling-behavior.ps1 -Service telemetry-processor -KafkaUserSecret autoscaling-probe
 [CmdletBinding()]
 param(
     [string] $Namespace = "default",
@@ -71,6 +71,7 @@ param(
     [string] $KafkaLoadImage = "quay.io/strimzi/kafka:1.1.0-kafka-4.3.0",
     [string] $KafkaClusterName = "pulsestream",
     [int] $BootstrapPort = 9092,
+    [string] $KafkaUserSecret,
     [string] $RawTopic = "telemetry.events.raw"
 )
 
@@ -180,7 +181,7 @@ done
 # A successful one-message producer run proves the image, shell, base64-decoded
 # command, bootstrap route, and producer before the continuous load begins.
 printf '%s\t{"eventId":"probe-{{RUN}}-{{POD}}","tenantId":"autoscaling_validation","eventType":"telemetry.reading","timestamp":"2026-01-01T00:00:00Z","source":"validate-autoscaling-behavior","version":"1.0","payload":{"deviceId":"probe-{{RUN}}-{{POD}}","deviceType":"temperature-sensor","metric":"temperature","value":20.5,"unit":"c","location":"validation-lab"}}\n' "$probe_key" | {{BIN}}/kafka-console-producer.sh \
-  --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} \
+  --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} {{KAFKA_CONFIG}} \
   --property parse.key=true --producer-property max.in.flight.requests.per.connection=1 \
   --producer-property acks=all --producer-property linger.ms=5
 echo "pulsestream-autoscaling-load ready kafka" >&2
@@ -196,7 +197,7 @@ while true; do
   if [ "$i" -gt {{BURST_EVENTS}} ]; then rate={{RATE}}; fi
   if [ $((i % rate)) -eq 0 ]; then sleep 1; fi
 done | {{BIN}}/kafka-console-producer.sh \
-  --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} \
+  --bootstrap-server {{BOOTSTRAP}} --topic {{TOPIC}} {{KAFKA_CONFIG}} \
   --property parse.key=true --producer-property max.in.flight.requests.per.connection=1 \
   --producer-property acks=all --producer-property linger.ms=5
 '@
@@ -600,11 +601,15 @@ try {
         # kafka-console-producer already saturates a 3-partition topic, and
         # parallel producers inside one pod would compete for its CPU instead of
         # the consumer's.
+        if (-not $KafkaUserSecret) {
+            throw "Supply -KafkaUserSecret for the Kafka load producer. See the production credentials runbook."
+        }
         $loadTemplate = $kafkaLoadTemplate
         $loadValues = @{
             RUN       = $runId
             BIN       = "/opt/kafka/bin"
             BOOTSTRAP = "$KafkaClusterName-kafka-bootstrap:$BootstrapPort"
+            KAFKA_CONFIG = "--producer.config /tmp/pulsestream-kafka.properties"
             TOPIC     = $RawTopic
             RATE      = $KafkaEventsPerSecond
             BURST_RATE = $KafkaBurstEventsPerSecond
@@ -633,7 +638,9 @@ try {
             -PodName $loadPodName `
             -Image $loadImage `
             -Command $loadCommand `
-            -Shell $loadShell
+            -Shell $loadShell `
+            -KafkaClusterName $KafkaClusterName `
+            -KafkaUserSecret $(if ($Service -eq "telemetry-processor") { $KafkaUserSecret })
         Confirm-AutoscalingLoadPodRunning -Namespace $Namespace -PodName $loadPodName
         $loadPodNames += $loadPodName
     }

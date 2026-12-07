@@ -107,6 +107,10 @@ pulsestream:
     decisions-per-partition: ${PULSESTREAM_ANOMALY_DECISIONS_PER_PARTITION:1000}
   kafka:
     bootstrap-servers: ${PULSESTREAM_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    security:
+      protocol: ${PULSESTREAM_KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+      sasl-jaas-config: ${PULSESTREAM_KAFKA_SASL_JAAS_CONFIG:}
+      truststore-location: ${PULSESTREAM_KAFKA_TRUSTSTORE_LOCATION:}
     consumer:
       group-id: ${PULSESTREAM_KAFKA_CONSUMER_GROUP_ID:telemetry-processor}
       dlq-group-id: ${PULSESTREAM_KAFKA_CONSUMER_DLQ_GROUP_ID:telemetry-processor-dlq-replay}

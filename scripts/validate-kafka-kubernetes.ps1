@@ -12,6 +12,7 @@ param(
     # request, matching `spec.storage.volumes[0].size` in kafka-node-pool.yaml.
     [string] $ExpectedStorageSize = "20Gi",
     [int] $BootstrapPort = 9092,
+    [Parameter(Mandatory)] [string] $KafkaUserSecret,
     # Image used for the throwaway client pod that exercises connectivity from
     # outside the broker pods. Kept on the same Strimzi/Kafka version as the
     # cluster so the Kafka CLI always matches the brokers.
@@ -37,7 +38,6 @@ Import-Module (Join-Path $PSScriptRoot "lib\PulseStreamKubernetes.psm1") -Force
 # repository, so they are derived here exactly as Strimzi derives them.
 $bootstrapServiceName = "$KafkaClusterName-kafka-bootstrap"
 $brokersServiceName = "$KafkaClusterName-kafka-brokers"
-$firstBrokerPodName = "$KafkaClusterName-$NodePoolName-0"
 # Selects the broker pods only. strimzi.io/cluster is not specific enough: it is
 # also carried by the Entity Operator pod the topic work will add (#141), which
 # is owned by a ReplicaSet rather than a StrimziPodSet and would then be counted
@@ -142,7 +142,7 @@ $installedCrds = Get-KubectlJsonPath `
     -KubectlArgs @("get", "crd", "-o", "jsonpath={.items[*].metadata.name}") `
     -ErrorContext "Could not list CustomResourceDefinitions"
 
-foreach ($requiredCrd in @("kafkas.kafka.strimzi.io", "kafkanodepools.kafka.strimzi.io")) {
+foreach ($requiredCrd in @("kafkas.kafka.strimzi.io", "kafkanodepools.kafka.strimzi.io", "kafkausers.kafka.strimzi.io")) {
     Confirm-Condition -Permanent `
         -Condition ($installedCrds -split "\s+" -contains $requiredCrd) `
         -SuccessMessage "Strimzi CRD '$requiredCrd' is installed" `
@@ -397,8 +397,10 @@ $metadataResult = Invoke-KafkaClientCommand `
     -Namespace $Namespace `
     -PodName $clientPodName `
     -Image $ClientImage `
+    -KafkaUserSecret $KafkaUserSecret `
+    -KafkaClusterName $KafkaClusterName `
     -TimeoutSeconds $TimeoutSeconds `
-    -Command "$kafkaBinPath/kafka-broker-api-versions.sh --bootstrap-server $expectedBootstrapAddress 2>&1"
+    -Command "$kafkaBinPath/kafka-broker-api-versions.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress 2>&1"
 
 Confirm-Condition -Permanent `
     -Condition ($metadataResult.ExitCode -eq 0) `
@@ -434,10 +436,10 @@ Confirm-Condition -Permanent `
 #     quorum itself: a healthy KRaft cluster reports one leader and every voter
 #     following it. Topic provisioning is out of scope (#141), so this is
 #     validated through the controller rather than by creating a probe topic.
-$quorumResult = Invoke-Kubectl -KubectlArgs @(
-    "exec", $firstBrokerPodName, "--namespace", $Namespace, "--",
-    "bash", "-c", "$kafkaBinPath/kafka-metadata-quorum.sh --bootstrap-server localhost:$BootstrapPort describe --status 2>&1"
-)
+$quorumResult = Invoke-KafkaClientCommand -Namespace $Namespace -PodName "$clientPodName-quorum" `
+    -Image $ClientImage -KafkaUserSecret $KafkaUserSecret -KafkaClusterName $KafkaClusterName `
+    -TimeoutSeconds $TimeoutSeconds `
+    -Command "$kafkaBinPath/kafka-metadata-quorum.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress describe --status 2>&1"
 
 Confirm-Condition -Permanent `
     -Condition ($quorumResult.ExitCode -eq 0) `
@@ -511,15 +513,15 @@ foreach ($podName in $brokerBaseline.Keys) {
 if ($IncludePersistenceTest) {
     Write-Host "Running the data-level persistence test (restarts one broker)..."
 
-    $adminPod = $firstBrokerPodName
     $probeTopic = "pulsestream-persistence-check-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
     $marker = "persistence-marker-$([Guid]::NewGuid().ToString('N'))"
 
-    function Invoke-BrokerExec {
-        param([Parameter(Mandatory)] [string] $Pod, [Parameter(Mandatory)] [string] $Command)
-        return Invoke-Kubectl -KubectlArgs @(
-            "exec", $Pod, "--namespace", $Namespace, "--", "bash", "-c", $Command
-        )
+    function Invoke-PersistenceProbe {
+        param([Parameter(Mandatory)] [string] $Command)
+        $pod = "kafka-persistence-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+        Invoke-KafkaClientCommand -Namespace $Namespace -PodName $pod -Image $ClientImage `
+            -KafkaUserSecret $KafkaUserSecret -KafkaClusterName $KafkaClusterName `
+            -TimeoutSeconds $TimeoutSeconds -Command $Command
     }
 
     try {
@@ -529,23 +531,23 @@ if ($IncludePersistenceTest) {
         #    so without this override the acks=all producer default in step 2
         #    would fail the write with NotEnoughReplicas before anything is
         #    stored to test.
-        $createResult = Invoke-BrokerExec -Pod $adminPod -Command `
-            "$kafkaBinPath/kafka-topics.sh --bootstrap-server localhost:$BootstrapPort --create --topic $probeTopic --partitions 1 --replication-factor 1 --config min.insync.replicas=1 2>&1"
+        $createResult = Invoke-PersistenceProbe -Command `
+            "$kafkaBinPath/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --create --topic $probeTopic --partitions 1 --replication-factor 1 --config min.insync.replicas=1 2>&1"
         Confirm-Condition -Permanent `
             -Condition ($createResult.ExitCode -eq 0) `
             -SuccessMessage "Created single-replica probe topic '$probeTopic'" `
             -FailureMessage "Could not create probe topic '$probeTopic'. $($createResult.Output)"
 
         # 2. Write the marker and find which broker holds the partition.
-        $produceResult = Invoke-BrokerExec -Pod $adminPod -Command `
-            "echo '$marker' | $kafkaBinPath/kafka-console-producer.sh --bootstrap-server localhost:$BootstrapPort --topic $probeTopic 2>&1"
+        $produceResult = Invoke-PersistenceProbe -Command `
+            "echo '$marker' | $kafkaBinPath/kafka-console-producer.sh --producer.config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --topic $probeTopic 2>&1"
         Confirm-Condition -Permanent `
             -Condition ($produceResult.ExitCode -eq 0) `
             -SuccessMessage "Produced a marker record to '$probeTopic'" `
             -FailureMessage "Could not produce to probe topic '$probeTopic'. $($produceResult.Output)"
 
-        $describeResult = Invoke-BrokerExec -Pod $adminPod -Command `
-            "$kafkaBinPath/kafka-topics.sh --bootstrap-server localhost:$BootstrapPort --describe --topic $probeTopic 2>&1"
+        $describeResult = Invoke-PersistenceProbe -Command `
+            "$kafkaBinPath/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --describe --topic $probeTopic 2>&1"
         $leaderMatch = [regex]::Match($describeResult.Output, "Leader:\s*(\d+)")
         Confirm-Condition -Permanent `
             -Condition ($leaderMatch.Success) `
@@ -573,8 +575,8 @@ if ($IncludePersistenceTest) {
             -TimeoutSeconds $TimeoutSeconds `
             -FailureMessage "Marker record was not readable from '$probeTopic' after restarting broker $leaderId -- data did not survive the restart." `
             -Operation {
-                $consumeResult = Invoke-BrokerExec -Pod $adminPod -Command `
-                    "$kafkaBinPath/kafka-console-consumer.sh --bootstrap-server localhost:$BootstrapPort --topic $probeTopic --from-beginning --timeout-ms 15000 2>/dev/null"
+                $consumeResult = Invoke-PersistenceProbe -Command `
+                    "$kafkaBinPath/kafka-console-consumer.sh --consumer.config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --topic $probeTopic --group $probeTopic --from-beginning --max-messages 1 --timeout-ms 15000 2>/dev/null"
 
                 # kafka-console-consumer exits non-zero when --timeout-ms fires,
                 # even after printing records, so the marker is matched in the
@@ -590,11 +592,16 @@ if ($IncludePersistenceTest) {
         # Invoke-BrokerExec reports failure through its exit code rather than by
         # throwing, so the delete is checked explicitly -- a try/catch here would
         # never fire and the failure would pass silently.
-        $cleanupResult = Invoke-BrokerExec -Pod $adminPod -Command `
-            "$kafkaBinPath/kafka-topics.sh --bootstrap-server localhost:$BootstrapPort --delete --topic $probeTopic 2>&1"
+        $cleanupResult = Invoke-PersistenceProbe -Command `
+            "$kafkaBinPath/kafka-topics.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --delete --topic $probeTopic 2>&1"
 
         if ($cleanupResult.ExitCode -ne 0) {
             Write-Warning "Could not delete probe topic '$probeTopic'; remove it manually. $($cleanupResult.Output)"
+        }
+        $groupCleanup = Invoke-PersistenceProbe -Command `
+            "$kafkaBinPath/kafka-consumer-groups.sh --command-config /tmp/pulsestream-kafka.properties --bootstrap-server $expectedBootstrapAddress --delete --group $probeTopic 2>&1"
+        if ($groupCleanup.ExitCode -ne 0 -and $groupCleanup.Output -notmatch 'GroupIdNotFoundException|does not exist') {
+            Write-Warning "Could not delete probe group '$probeTopic'; remove it manually. $($groupCleanup.Output)"
         }
     }
 }

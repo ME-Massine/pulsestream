@@ -55,8 +55,17 @@ spec:
             - name: http
               containerPort: 8081
           # Runtime configuration is externalized (#136): non-sensitive values
-          # come from the ConfigMap (configmap.yaml). ingestion-service reads no
-          # credentials today, so there is no companion Secret to reference.
+          # come from the ConfigMap; Strimzi supplies the Kafka credential.
+          env:
+            - name: PULSESTREAM_KAFKA_SASL_JAAS_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: ingestion-service
+                  key: sasl.jaas.config
+          volumeMounts:
+            - name: kafka-cluster-ca
+              mountPath: /etc/pulsestream/kafka
+              readOnly: true
           envFrom:
             - configMapRef:
                 name: ingestion-service-config
@@ -94,3 +103,10 @@ spec:
             capabilities:
               drop:
                 - ALL
+      volumes:
+        - name: kafka-cluster-ca
+          secret:
+            secretName: pulsestream-cluster-ca-cert
+            items:
+              - key: ca.crt
+                path: ca.crt
