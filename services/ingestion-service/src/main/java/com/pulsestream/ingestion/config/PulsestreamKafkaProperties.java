@@ -4,9 +4,14 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.common.config.SaslConfigs;
+import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
+import org.springframework.util.StringUtils;
 
 @ConfigurationProperties(prefix = "pulsestream.kafka")
 public class PulsestreamKafkaProperties {
@@ -16,6 +21,12 @@ public class PulsestreamKafkaProperties {
     private final Producer producer = new Producer();
 
     private final Topics topics = new Topics();
+
+    private final Security security = new Security();
+
+    public Security getSecurity() {
+        return security;
+    }
 
     public String getBootstrapServers() {
         return bootstrapServers;
@@ -31,6 +42,44 @@ public class PulsestreamKafkaProperties {
 
     public Topics getTopics() {
         return topics;
+    }
+
+    public static class Security {
+
+        private String protocol = "PLAINTEXT";
+        private String saslJaasConfig = "";
+        private String truststoreLocation = "";
+
+        public void setProtocol(String protocol) {
+            this.protocol = protocol;
+        }
+
+        public void setSaslJaasConfig(String saslJaasConfig) {
+            this.saslJaasConfig = saslJaasConfig;
+        }
+
+        public void setTruststoreLocation(String truststoreLocation) {
+            this.truststoreLocation = truststoreLocation;
+        }
+
+        void applyTo(Map<String, Object> clientProperties) {
+            if ("PLAINTEXT".equals(protocol)) {
+                return;
+            }
+            if (!"SASL_SSL".equals(protocol)) {
+                throw new IllegalArgumentException("Kafka security protocol must be PLAINTEXT or SASL_SSL");
+            }
+            if (!StringUtils.hasText(saslJaasConfig) || !StringUtils.hasText(truststoreLocation)) {
+                throw new IllegalArgumentException("Kafka SASL_SSL requires SCRAM credentials and a PEM truststore location");
+            }
+
+            clientProperties.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, protocol);
+            clientProperties.put(SaslConfigs.SASL_MECHANISM, "SCRAM-SHA-512");
+            clientProperties.put(SaslConfigs.SASL_JAAS_CONFIG, new Password(saslJaasConfig));
+            clientProperties.put(SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, "PEM");
+            clientProperties.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, truststoreLocation);
+            clientProperties.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "https");
+        }
     }
 
     public static class Producer {

@@ -309,14 +309,14 @@ jobs:
           # kubeconform lowercases ResourceKind when it expands the schema
           # lookup template, so the files keep the catalog's lowercase names.
           # The commit is pinned; retries cover transient network failures.
-          for kind in kafka kafkanodepool kafkatopic; do
+          for kind in kafka kafkanodepool kafkatopic kafkauser; do
             curl -sSfL --retry 3 --retry-delay 2 --retry-all-errors \
               "${base}/${kind}_v1.json" -o "${schema_dir}/${kind}_v1.json"
           done
 
       # Helm values files are inputs to charts, not Kubernetes resources, and
       # are named *-values.yaml by convention. The CRD catalog makes Strimzi
-      # Kafka, KafkaNodePool, and KafkaTopic resources validate under the same
+      # Kafka, KafkaNodePool, KafkaTopic, and KafkaUser resources validate under the same
       # strict, fail-closed command as built-in kinds.
       - name: Validate Kubernetes resources
         shell: bash

@@ -163,6 +163,8 @@ The local development environment is defined with Docker Compose. Configuration 
 *   [infrastructure/docker/docker-compose.yml](./infrastructure/docker/docker-compose.yml)
 *   [infrastructure/docker/README.md](./infrastructure/docker/README.md)
 
+Local Kafka uses plaintext. The Kubernetes deployment requires TLS, per-service Kafka credentials, and sealed database credentials. See the [production credentials runbook](infrastructure/kubernetes/kafka/production-credentials.md).
+
 The local environment includes pre-configured instances of **Kafka** (KRaft mode), **PostgreSQL**, **Redis**, **Prometheus**, **Grafana**, and **Jaeger**.
 
 ---

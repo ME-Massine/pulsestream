@@ -63,6 +63,12 @@ spec:
           # committed — it is provisioned out-of-band (see secret.example.yaml
           # for the required name/keys), so no credential is hardcoded in this
           # repository and the manifest stays reusable across environments.
+          env:
+            - name: PULSESTREAM_KAFKA_SASL_JAAS_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: telemetry-processor
+                  key: sasl.jaas.config
           envFrom:
             - configMapRef:
                 name: telemetry-processor-config
@@ -81,6 +87,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: kafka-cluster-ca
+              mountPath: /etc/pulsestream/kafka
+              readOnly: true
           # Spring Boot Actuator Kubernetes probe groups (#137). The full actuator
           # surface (including the state-changing dlqreplay endpoint) stays on the
           # loopback-bound management port (9083); application.yml mirrors only the
@@ -115,3 +124,9 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: kafka-cluster-ca
+          secret:
+            secretName: pulsestream-cluster-ca-cert
+            items:
+              - key: ca.crt
+                path: ca.crt

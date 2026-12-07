@@ -123,7 +123,7 @@ The configuration is managed via [infrastructure/docker/docker-compose.yml](infr
 ### Kubernetes Deployment (Phase 6 — Implemented, Live Validation Pending)
 Kubernetes manifests are committed under [infrastructure/kubernetes/](infrastructure/kubernetes/) for the application, streaming, and observability workloads:
 *   Deployments, Services, and ConfigMaps for `ingestion-service`, `telemetry-processor`, and `query-service`; processor and query database credentials use separate Secrets.
-*   Kafka on Kubernetes via the Strimzi operator (`KafkaNodePool`, `Kafka`, and `KafkaTopic` resources).
+*   Kafka on Kubernetes via Strimzi with an internal TLS/SCRAM listener, service-scoped `KafkaUser` ACLs, and [Sealed Secrets for production Kafka and database credentials](infrastructure/kubernetes/kafka/production-credentials.md) (#275).
 *   In-cluster observability: Prometheus, Grafana, an OpenTelemetry Collector, and Jaeger.
 *   Horizontal Pod Autoscalers, including CPU-based and Prometheus-adapter custom-metrics autoscaling.
 *   Network policies for service-to-service isolation.

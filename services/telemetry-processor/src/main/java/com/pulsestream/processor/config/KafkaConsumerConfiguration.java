@@ -41,6 +41,7 @@ public class KafkaConsumerConfiguration {
         consumerProperties.putAll(kafkaProperties.getConsumer().getProperties());
         // State advances before the listener returns; only the container may commit offsets.
         consumerProperties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        kafkaProperties.getSecurity().applyTo(consumerProperties);
         return new DefaultKafkaConsumerFactory<>(consumerProperties);
     }
 
@@ -80,6 +81,7 @@ public class KafkaConsumerConfiguration {
         consumerProperties.put(JacksonJsonDeserializer.TRUSTED_PACKAGES, DeadLetterEvent.class.getPackageName());
 
         consumerProperties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        kafkaProperties.getSecurity().applyTo(consumerProperties);
         return new DefaultKafkaConsumerFactory<>(consumerProperties);
     }
 

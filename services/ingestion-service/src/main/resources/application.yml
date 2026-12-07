@@ -52,6 +52,10 @@ otel:
 pulsestream:
   kafka:
     bootstrap-servers: ${PULSESTREAM_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    security:
+      protocol: ${PULSESTREAM_KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+      sasl-jaas-config: ${PULSESTREAM_KAFKA_SASL_JAAS_CONFIG:}
+      truststore-location: ${PULSESTREAM_KAFKA_TRUSTSTORE_LOCATION:}
     producer:
       client-id: ${PULSESTREAM_KAFKA_PRODUCER_CLIENT_ID:ingestion-service-producer}
       key-serializer: ${PULSESTREAM_KAFKA_PRODUCER_KEY_SERIALIZER:org.apache.kafka.common.serialization.StringSerializer}

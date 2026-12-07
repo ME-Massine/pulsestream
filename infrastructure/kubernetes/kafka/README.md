@@ -4,6 +4,8 @@ In-cluster Kafka broker cluster for the `PulseStream` platform.
 
 ## Deployment approach
 
+Reconcile the sealed password inputs using the [production credentials runbook](production-credentials.md) before applying the KafkaUser manifests. For an existing cluster, follow the cutover sequence in that runbook.
+
 Kafka is deployed with the **Strimzi operator**, running the brokers in **KRaft mode** (no `Zookeeper`). This follows [ADR 0005](../../../docs/decisions/0005-kafka-on-kubernetes-with-strimzi.md), which selected Strimzi and explicitly rejected a hand-written `StatefulSet` and the `bitnami/kafka` `Helm` chart.
 
 What that means concretely for this directory:
@@ -46,6 +48,7 @@ Version pairing matters on upgrade: the operator version determines which Kafka 
 | :--- | :------ |
 | `kafka-cluster.yaml` | The `Kafka` resource — cluster-wide broker config, the internal listener, and the pinned Kafka version |
 | `kafka-node-pool.yaml` | The `KafkaNodePool` resource — how many nodes, which roles, storage, and resources |
+| `users.yaml` | Service Kafka identities and scoped ACLs |
 | `topics.yaml` | The four platform topics as `KafkaTopic` resources, reconciled by the Topic Operator |
 | `../../../scripts/validate-kafka-kubernetes.ps1` | Validates the operator-managed cluster: reconciliation, health, and internal connectivity |
 | `../../../scripts/validate-kafka-broker-health.ps1` | Validates the running cluster: per-broker health, a producer/consumer round trip, and platform service connectivity |
@@ -80,7 +83,7 @@ Because Strimzi always suffixes the generated name, no cluster name produces a p
 
 (`query-service` is a read API and consumes no broker config.) Renaming the `Kafka` resource renames the Service and breaks both, which is why the coupling is called out in all three files. The validation script asserts the deployed Service name and the `ConfigMap` values still agree.
 
-The listener is internal and plaintext, on the pod network only. No external listener is defined, and TLS and authentication are not configured — exposure and security hardening are outside this issue.
+The internal listener requires TLS and SCRAM-SHA-512. The [production credentials runbook](production-credentials.md) covers initial provisioning and the maintenance-window cutover.
 
 ## Topics
 
@@ -136,7 +139,7 @@ Converting that cluster is a delete/recreate, which is **destructive**: on `ephe
    kubectl scale deployment/ingestion-service deployment/telemetry-processor --replicas=0
    ```
 
-2. Check whether the platform topics already hold data:
+2. On the original plaintext #139 deployment, check whether the platform topics already hold data:
 
    ```bash
    for t in telemetry.events.raw telemetry.events.processed telemetry.events.anomalies telemetry.events.dlq; do
@@ -168,7 +171,7 @@ Converting that cluster is a delete/recreate, which is **destructive**: on `ephe
 Run the validation script from the repository root against the current `kubectl` context:
 
 ```powershell
-.\scripts\validate-kafka-kubernetes.ps1
+.\scripts\validate-kafka-kubernetes.ps1 -KafkaUserSecret kafka-diagnostics
 ```
 
 It checks that:
@@ -191,7 +194,7 @@ Override `-Namespace`, `-KafkaClusterName`, `-NodePoolName`, `-ExpectedBrokerCou
 The checks above prove the storage is provisioned and Bound. The acceptance criterion is stronger — **data written before a restart is still readable afterwards** — so it is verified by an actual write/restart/read cycle. Pass `-IncludePersistenceTest` to run it as part of the validation script:
 
 ```powershell
-.\scripts\validate-kafka-kubernetes.ps1 -IncludePersistenceTest
+.\scripts\validate-kafka-kubernetes.ps1 -KafkaUserSecret kafka-diagnostics -IncludePersistenceTest
 ```
 
 The test is deliberately built so replication cannot mask the result:
@@ -204,27 +207,6 @@ The test is deliberately built so replication cannot mask the result:
 
 The topic is a test probe created and removed by the script, not one of the platform topics (those are provisioned by the Topic Operator from `topics.yaml`; `auto.create.topics.enable` stays `false`).
 
-To run the same cycle by hand — note the second command deletes the pod and waits on **that specific pod**, not on the already-`Ready` `Kafka` resource, which would return immediately:
-
-```bash
-BROKER=0   # any existing broker id; the topic is pinned to it below
-# Create the probe topic with its single replica ON $BROKER, via an explicit
-# replica assignment ("partition 0 -> [broker $BROKER]"), so the broker restarted
-# below is guaranteed to be the one holding the data. min.insync.replicas=1
-# overrides the cluster default of 2 so the acks=all write is accepted.
-kubectl exec pulsestream-dual-role-$BROKER -- bash -c \
-  "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic persistence-check --replica-assignment $BROKER --config min.insync.replicas=1 && \
-   echo 'marker-42' | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic persistence-check"
-# restart the broker that holds the data and wait for the same pod to come back
-kubectl delete pod pulsestream-dual-role-$BROKER
-kubectl wait pod/pulsestream-dual-role-$BROKER --for=condition=Ready --timeout=300s
-# the marker must still be readable after the restart
-kubectl exec pulsestream-dual-role-$BROKER -- bash -c \
-  "/opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic persistence-check --from-beginning --timeout-ms 15000"
-kubectl exec pulsestream-dual-role-$BROKER -- bash -c \
-  "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --delete --topic persistence-check"
-```
-
 With the previous `ephemeral` volume the deleted pod came back with an empty log dir, so an RF=1 topic's data was lost. With `persistent-claim` storage the pod re-attaches the same PVC and the marker survives.
 
 ## Validate broker health and connectivity
@@ -232,7 +214,7 @@ With the previous `ephemeral` volume the deleted pod came back with an empty log
 The script above validates the *deployment* — that the operator reconciled the cluster the manifests describe. This one validates the *running cluster*: that the brokers are healthy, that messages actually flow through them, and that the platform services can connect.
 
 ```powershell
-.\scripts\validate-kafka-broker-health.ps1
+.\scripts\validate-kafka-broker-health.ps1 -KafkaUserSecret kafka-diagnostics
 ```
 
 Prerequisites: the cluster above is deployed, and `ingestion-service` and `telemetry-processor` are deployed from `infrastructure/kubernetes/<service>/` — the connectivity section runs its checks inside their pods, so it fails with a message naming the missing Deployment if they are not.
@@ -270,6 +252,5 @@ Override `-Namespace`, `-KafkaClusterName`, `-ExpectedBrokerCount`, `-ClientImag
 
 Each has its own issue:
 
-- **Topic-level access control** — no `KafkaUser` resources and no `userOperator`, because the listener is plaintext with no authentication. Securing the listener is not covered by any of the issues in this phase.
 - **Observability integration ([#154](https://github.com/ME-Massine/pulsestream/issues/154) onwards)** — no `metricsConfig`, exporter, or scrape configuration.
 - **Disaster recovery** — no backup, restore, or multi-zone topology.
