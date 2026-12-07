@@ -1,0 +1,75 @@
+# Secure external ingestion
+
+Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HTTPS route to the ingestion ClusterIP. The backend hop uses HTTP inside the trusted cluster network. A NetworkPolicy-enforcing CNI is required. The production NetworkPolicy admits Traefik, same-namespace callers, and the Prometheus server. The ingestion service authenticates every POST even when reached directly on the ClusterIP.
+
+## Configure and stage
+
+1. Provision a DNS hostname, a port-443 LoadBalancer that supports `allocateLoadBalancerNodePorts: false`, and cert-manager v1.21.3 with an ACME DNS-01 ClusterIssuer named `ingestion-acme-dns01`. Use a Kubernetes release covered by the [cert-manager support matrix](https://cert-manager.io/docs/releases/). Manage DNS-provider credentials through the platform secret store. DNS-01 allows issuance without an HTTP listener. Use a separate staging ClusterIssuer during preflight, then restore the manifest's production issuer reference before opening the route.
+2. In a deployment checkout, replace `ingest.example.invalid` in [the certificate](edge/certificate.yaml) and [the route](edge/route.yaml). If ingestion is outside the default namespace, set the Traefik CRD provider's watched namespace in [the chart values](traefik-values.yaml). Deploy the release in `ingress-system` as `ingestion-edge` so the NetworkPolicy and Prometheus selectors match.
+3. Provision a private Redis TLS primary or primary endpoint on port 6379, with authentication, a certificate trusted by the ingestion JVM, and capacity for all active producers. Use a no-eviction policy for quota keys. Match the Redis endpoint's effective destination CIDR in the production overlay. Use a Redis credential restricted to the quota key prefix `pulsestream:ingestion:quota:*` and allow script execution and the commands used by the quota script. Configure a trusted JVM CA bundle for private issuers.
+4. Create a Secret called `ingestion-security` in the workload namespace using the platform secret store. Supply `redis-host`, `redis-username`, and `redis-password` as separate values. The Redis connection uses TLS on port 6379. Supply `credentials.json` in the shape below. Generate each token from 32 cryptographically random bytes encoded as unpadded base64url. Store the lowercase SHA-256 of the **ASCII token string** in the registry and deliver the token through the producer's secret store. Tenant and source are exact, case-sensitive identifiers.
+
+   ```json
+   {
+     "credentials": [
+       {"tenantId": "factory-01", "source": "sensor-gateway", "sha256": "<64 lowercase hex characters>"}
+     ]
+   }
+   ```
+
+5. Deploy the reviewed ingestion image digest through the release workflow, then apply the production app overlay and confirm Ready pods. Verify a controlled `401` for an unauthenticated POST to the ClusterIP before applying the route. A successful rollout alone can also occur with a pre-#273 image. Remove any legacy `ingestion-service-external` Service explicitly once the secured workload is ready.
+
+   ```sh
+   helm upgrade --install ingestion-edge traefik --repo https://traefik.github.io/charts \
+     --version 43.0.0 --namespace ingress-system --create-namespace \
+     -f infrastructure/kubernetes/overlays/ingestion-production/traefik-values.yaml
+   kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
+   kubectl rollout status deployment/ingestion-service
+   kubectl delete svc ingestion-service-external --ignore-not-found
+   kubectl apply -f infrastructure/kubernetes/overlays/ingestion-production/edge/certificate.yaml
+   kubectl wait certificate/ingestion-tls --for=condition=Ready --timeout=5m
+   ```
+
+6. Point DNS to the Traefik LoadBalancer. Obtain the public-trust certificate using the production issuer, wait for it to be Ready, then apply the TLS option and body middleware followed by the route.
+
+   ```sh
+   edge=infrastructure/kubernetes/overlays/ingestion-production/edge
+   kubectl apply -f "$edge/tls-option.yaml" -f "$edge/body-limit.yaml"
+   kubectl apply -f "$edge/route.yaml"
+   ```
+
+   On rollback, delete `ingressroute/ingestion-https` first and keep the legacy NodePort removed. Restore public access after a known-good secured workload passes the boundary checks.
+
+## Send telemetry
+
+Set the client base URL to `https://<ingestion-host>` and keep certificate verification enabled. Send JSON to `POST /api/v1/events` with `Content-Type: application/json` and `Authorization: Bearer <token>`. Populate `tenantId` and `source` with the credential's assigned values. The gateway may submit for devices that it serves.
+
+| Status | Meaning |
+| --- | --- |
+| 202 | Kafka accepted the raw event. |
+| 400 | JSON or request validation failed. |
+| 401 | Bearer credential missing or invalid. |
+| 403 | The credential does not authorize the tenant and source. |
+| 413 | The body exceeds 65,536 bytes, including when streamed. |
+| 415 | Unsupported content encoding or media type. |
+| 429 | Producer quota exhausted. Wait at least the number of seconds in `Retry-After`. |
+| 503 | Quota decision or Kafka publishing is unavailable. Retry with backoff. |
+
+The quota is 60 authorized attempts per producer per 60-second window, starting at the first authorized request. Both replicas and overlapping credentials share it. An attempt uses quota before publishing, so a failed Kafka publish may count. A Kafka failure can follow an ambiguous broker acknowledgment and can invoke the existing DLQ path. Security, validation, and quota rejections happen before any Kafka send.
+
+## Rotate credentials and monitor
+
+Add the replacement digest for the same producer, update the Secret, and roll the deployment. After every pod is Ready, verify both tokens, switch clients, then remove the old digest and roll again. Verify the old token returns 401 and the new token returns 202. Remove a compromised digest immediately and roll the deployment. The registry requires at least one valid credential. If the compromised credential is the last one, withdraw the route until the replacement rollout is complete. Registry changes are loaded at startup.
+
+Check `Certificate/ingestion-tls` readiness and expiry, and verify on renewal that the live hostname presents the renewed certificate. Traefik watches the TLS Secret. For a controlled reissue, use `cmctl renew ingestion-tls`, wait for a new Certificate revision, and compare the publicly served certificate serial and expiry.
+
+In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`. Use Traefik's router request counter grouped by `code` for edge responses, including 413s. The ingestion audit logs include reason, status and a trace ID when available. Traefik JSON access logs include status and router but omit request headers and paths.
+
+## Validate the deployment
+
+Use an isolated Kafka deployment or isolated raw and DLQ topics and a dedicated validation producer. Record the Kubernetes/CNI, Traefik, cert-manager, Redis and candidate image versions and the image digest, plus the results below.
+
+- From outside the cluster, verify trusted TLS and hostname, port 80 closed and port 30081 unused. Verify GET health/metrics and POST to any other path are unrouted. Verify a cross-namespace pod outside the allowlist cannot reach the backend, and verify the deployment probes and Prometheus targets stay healthy.
+- Capture latest Kafka offsets on **both** raw and DLQ topics using `kafka-get-offsets.sh --bootstrap-server <broker> --topic <topic> --time latest`. Try absent and invalid tokens, tenant and source mismatches, malformed JSON, an oversized fixed-length body, and an oversized streamed body. Check for 401, 403, 400 and 413. Repeat the unauthenticated probe inside the cluster against the ClusterIP. Confirm both topic offsets stay identical and confirm the expected audit categories without token or body material.
+- Send a unique event through HTTPS with a valid token and check for 202 and the matching raw event. To validate replica sharing, alternate requests through private port-forwards to two distinct pods using the same validation producer, taking the first successful HTTPS call into account. Expect 60 accepted events in the window across all paths. Capture offsets at exhaustion, expect 429 from both pods and through the edge, then confirm no further raw or DLQ increments. After expiry, confirm a new request succeeds. Repeat with a replacement token during credential overlap and confirm the same counter applies.
+- In staging, interrupt Redis and verify a valid request receives 503 without a raw or DLQ increment. Restore Redis and check recovery. Verify certificate reissuance and credential removal before signing off on the target environment.

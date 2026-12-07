@@ -72,7 +72,7 @@ class TelemetryControllerTracingTest {
 
         telemetryEventMapper = mock(TelemetryEventMapper.class);
         kafkaProducerService = mock(KafkaProducerService.class);
-        controller = new TelemetryController(telemetryEventMapper, kafkaProducerService, openTelemetry);
+        controller = new TelemetryController(telemetryEventMapper, kafkaProducerService, openTelemetry, java.util.Optional.empty());
     }
 
     @Test
@@ -81,7 +81,7 @@ class TelemetryControllerTracingTest {
         TelemetryIngestionRequestDto request = validRequest();
         when(telemetryEventMapper.toModel(request)).thenReturn(mock(TelemetryEvent.class));
 
-        controller.ingestTelemetry(request);
+        controller.ingestTelemetry(request, null);
 
         assertThat(exportedSpans).hasSize(1);
         SpanData span = exportedSpans.get(0);
@@ -103,7 +103,7 @@ class TelemetryControllerTracingTest {
                 .when(kafkaProducerService).publishTelemetryEvent(telemetryEvent);
 
         org.junit.jupiter.api.Assertions.assertThrows(
-                TelemetryPublishingException.class, () -> controller.ingestTelemetry(request));
+                TelemetryPublishingException.class, () -> controller.ingestTelemetry(request, null));
 
         assertThat(exportedSpans).hasSize(1);
         assertThat(exportedSpans.get(0).getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);

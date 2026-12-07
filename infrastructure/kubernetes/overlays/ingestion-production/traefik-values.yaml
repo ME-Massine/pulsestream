@@ -1,0 +1,46 @@
+deployment:
+  replicas: 2
+ingressClass:
+  enabled: false
+providers:
+  kubernetesCRD:
+    enabled: true
+    namespaces:
+      - default
+    safeNaming: true
+  kubernetesIngress:
+    enabled: false
+  kubernetesGateway:
+    enabled: false
+ports:
+  web:
+    enabled: false
+  websecure:
+    expose:
+      default: true
+    transport:
+      respondingTimeouts:
+        readTimeout: 10s
+        writeTimeout: 30s
+  metrics:
+    expose:
+      default: false
+service:
+  spec:
+    type: LoadBalancer
+    allocateLoadBalancerNodePorts: false
+accessLog:
+  enabled: true
+  format: json
+  fields:
+    defaultMode: drop
+    names:
+      DownstreamStatus: keep
+      OriginStatus: keep
+      RouterName: keep
+      StartUTC: keep
+    headers:
+      defaultMode: drop
+metrics:
+  prometheus:
+    addRoutersLabels: true
