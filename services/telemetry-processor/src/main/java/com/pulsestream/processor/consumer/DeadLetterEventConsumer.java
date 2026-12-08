@@ -97,7 +97,9 @@ public class DeadLetterEventConsumer implements ConsumerSeekAware {
                     deadLetterEvent.failedAt()
             );
 
+            replaySession.recordSelected();
             replayEventPublisher.publish(deadLetterEvent.event());
+            replaySession.recordPublished();
         }
 
         dlqReplayService.onReplayRecordProcessed(partition, record.offset());

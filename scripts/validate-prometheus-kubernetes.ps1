@@ -18,13 +18,15 @@
 [CmdletBinding()]
 param(
     [string] $Namespace = "monitoring",
-    # Where ingestion-service and query-service run - NOT where Prometheus
+    # Where the PulseStream services and Kafka run - NOT where Prometheus
     # runs. The scrape configuration reaches across namespaces via pod
     # discovery (infrastructure/kubernetes/monitoring/prometheus-values.yaml),
     # so the platform services' own namespace has to be given separately from
     # $Namespace, which names Prometheus's.
     [string] $WorkloadNamespace = "default",
     [string] $ReleaseName = "prometheus",
+    [string] $ProcessorGroup = "telemetry-processor",
+    [string] $RawTopic = "telemetry.events.raw",
     [int] $TimeoutSeconds = 120
 )
 
@@ -246,5 +248,18 @@ foreach ($jobName in Get-PrometheusServiceJobNames) {
             Confirm-PodsMetricCoverage -ReadyPodNames $readyPodNames -MetricPodNames $jvmInfoPodNames -MetricName $jvmInfoQuery
         } | Out-Null
 }
+
+# Lag can appear only after the group commits an offset. Seed traffic before running.
+Invoke-WithRetry `
+    -TimeoutSeconds $TimeoutSeconds `
+    -FailureMessage "Kafka exporter did not report lag for $ProcessorGroup on $RawTopic. Verify its scrape target and send telemetry to establish committed offsets." `
+    -Operation {
+        $up = @(Invoke-PrometheusQuery ('up{{job="kafka-exporter",namespace="{0}"}} == 1' -f $WorkloadNamespace))
+        $lag = @(Invoke-PrometheusQuery ('kafka_consumergroup_lag{{job="kafka-exporter",namespace="{0}",consumergroup="{1}",topic="{2}"}} >= 0' -f $WorkloadNamespace, $ProcessorGroup, $RawTopic))
+        Confirm-Condition `
+            -Condition ($up.Count -ge 1 -and $lag.Count -ge 1 -and @($lag | Where-Object { $_.metric.partition -notmatch '^\d+$' }).Count -eq 0) `
+            -SuccessMessage "The Kafka exporter is healthy and reports lag by partition for $ProcessorGroup on $RawTopic" `
+            -FailureMessage "No healthy Kafka exporter or usable lag series was found"
+    } | Out-Null
 
 Write-Host "[ok] In-cluster Prometheus validation completed in namespace '$Namespace'."

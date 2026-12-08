@@ -54,7 +54,9 @@ public class ClassificationCoordinator {
         this.mapper = mapper;
     }
 
-    public void apply(long receipt, TelemetryEvent input, TelemetryAnomalyResult detection, boolean replay) {
+    enum Result { NORMAL, ANOMALOUS, DUPLICATE }
+
+    public Result apply(long receipt, TelemetryEvent input, TelemetryAnomalyResult detection, boolean replay) {
         String id = TelemetryEventNormalizer.normalize(input.eventId());
         String tenant = TelemetryEventNormalizer.normalize(input.tenantId());
         Assert.hasText(id, "eventId is required");
@@ -77,7 +79,7 @@ public class ClassificationCoordinator {
         // it never stays hidden from queries until an operator replays it.
         if (!replay && revision > 0) {
             if (detection.anomalous()) anomaly.recordDuplicate(); // Keeps the documented duplicate outcome counter.
-            return;
+            return Result.DUPLICATE;
         }
         Instant eventTime = input.timestamp();
         if (eventTime == null && revision > 0) {
@@ -105,7 +107,7 @@ public class ClassificationCoordinator {
                 "SELECT result = CAST(? AS jsonb) FROM platform.event_classifications WHERE event_id = ?",
                 Boolean.class, result, id))) {
             restoreMissingProjection(output, id, ((Timestamp) current.get("first_processed_at")).toInstant());
-            return;
+            return Result.DUPLICATE;
         }
         long previousRevision = revision;
         revision++;
@@ -130,6 +132,7 @@ public class ClassificationCoordinator {
         String upsert = publication(output, classification, revision, false);
         if (retract) outbox.enqueue(receipt, 1, destination, id, upsert);
         else outbox.enqueue(receipt, destination, id, upsert);
+        return anomalous ? Result.ANOMALOUS : Result.NORMAL;
     }
 
     /**
