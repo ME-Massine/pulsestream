@@ -1,11 +1,22 @@
 spring:
   application:
     name: ingestion-service
+  jackson:
+    deserialization:
+      fail-on-trailing-tokens: true
+  data:
+    redis:
+      connect-timeout: 2s
+      timeout: 2s
 
 server:
   port: 8081
 
 management:
+  health:
+    redis:
+      # Ingestion reports quota outages as 503 while existing health probes stay reachable.
+      enabled: false
   endpoints:
     web:
       exposure:
@@ -58,7 +69,7 @@ pulsestream:
       value-serializer: ${PULSESTREAM_KAFKA_PRODUCER_VALUE_SERIALIZER:org.springframework.kafka.support.serializer.JacksonJsonSerializer}
       acknowledgements: ${PULSESTREAM_KAFKA_PRODUCER_ACKNOWLEDGEMENTS:all}
       retries: ${PULSESTREAM_KAFKA_PRODUCER_RETRIES:3}
-      delivery-timeout: ${PULSESTREAM_KAFKA_PRODUCER_DELIVERY_TIMEOUT:30s}
+      delivery-timeout: ${PULSESTREAM_KAFKA_PRODUCER_DELIVERY_TIMEOUT:31s}
       publish-timeout: ${PULSESTREAM_KAFKA_PRODUCER_PUBLISH_TIMEOUT:5s}
       properties: {}
     topics:

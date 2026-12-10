@@ -4,7 +4,8 @@ This diagram shows how PulseStream components are deployed inside a Kubernetes c
 
 ```mermaid
 flowchart TB
-    U[IoT Devices / Simulator] --> I[Ingestion Service NodePort]
+    U[IoT Devices / Simulator] -->|HTTPS| E[Traefik Proxy]
+    E --> I[Ingestion Service ClusterIP]
 
     subgraph Kubernetes Cluster
         I --> S1[Ingestion Service Pod]
@@ -42,7 +43,7 @@ flowchart TB
 
 **Notes:**
 
-*   External telemetry currently reaches the cluster through the ingestion-service NodePort (`infrastructure/kubernetes/ingestion-service/service-nodeport.yaml`). Ingress, TLS, and authentication remain planned.
+*   The production overlay routes only HTTPS telemetry writes through Traefik. The ingestion service authorizes the producer before publishing. The development overlay retains HTTP NodePort 30081 for private clusters.
 *   Each service runs as one or more pods and scales independently; CPU-based and custom-metrics Horizontal Pod Autoscalers are committed.
 *   Kafka is the asynchronous backbone inside the cluster, deployed via the Strimzi operator.
 *   Network policies restrict service-to-service traffic to the required paths.

@@ -176,7 +176,7 @@ The Phase 6 live-deployment evidence required to begin Phase 7 is not yet record
 *   Coordinated tenant/device producer-key cutover and live validation for durable
     anomaly detection (#269) remain pending; implementation and local integration
     validation do not complete the Phase 6 deployment gate.
-*   Authenticated and encrypted external ingestion — issue #273.
+*   Secure external ingestion (#273) has a production overlay for HTTPS, producer credentials and shared quotas. Target-environment validation remains required.
 *   Secured Kafka client communication and production secret management — issue #275.
 *   Device simulator tooling.
 *   Missing-heartbeat anomaly detection.

@@ -14,7 +14,12 @@ $validator = Join-Path $PSScriptRoot "../validate-network-policies.ps1"
 $global:PulseStreamPolicyJson = @{}
 
 foreach ($name in @("ingestion-service", "telemetry-processor", "query-service")) {
-    $manifest = Join-Path $policyDirectory "$name.yaml"
+    $manifest = if ($name -eq "ingestion-service") {
+        Join-Path $PSScriptRoot "../../infrastructure/kubernetes/ingestion-service/network-policy.yaml"
+    }
+    else {
+        Join-Path $policyDirectory "$name.yaml"
+    }
     $policy = ConvertFrom-KubernetesYaml -Path $manifest
     $global:PulseStreamPolicyJson[$name] = $policy | ConvertTo-Json -Depth 30
 }
@@ -88,6 +93,20 @@ function Assert-ValidatorRejects {
 
 try {
     & $validator -Namespace "policy-test"
+
+    $ingestion = Get-PolicyObject -Name "ingestion-service"
+    $traefik = $ingestion.spec.ingress[0].from | Where-Object {
+        $_.namespaceSelector.matchLabels.'kubernetes.io/metadata.name' -eq 'ingress-system'
+    }
+    $traefik.podSelector = [pscustomobject]@{}
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    Assert-ValidatorRejects -ExpectedMessage "Ingestion HTTP ingress must be restricted" `
+        -Description "an ingestion ingress peer permitting every pod in the Traefik namespace"
+
+    $ingestion.spec.ingress[0].PSObject.Properties.Remove("from")
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    & $validator -Namespace "policy-test" -DevelopmentNodePort
+    Set-PolicyObject -Name "ingestion-service" -Policy $originalIngestion
 
     # The telemetry exception must remain exact. An extra broad ingress rule
     # would allow ordinary pods and must make the structural validator fail.

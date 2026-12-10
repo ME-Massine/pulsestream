@@ -1,41 +1,11 @@
-# ingestion-service on Kubernetes
+# Ingestion on Kubernetes
 
-Manifests for the `PulseStream` REST ingest gateway, and the documented way to reach it from outside the cluster.
+The base deploys the ingestion workload, ConfigMap, HPA, internal `ingestion-service:8081` ClusterIP and NetworkPolicy. The development and production overlays select the exposure mode.
 
-| File | Purpose |
-| --- | --- |
-| `deployment.yaml` | The workload: two replicas, probes, resource limits, pinned image tag. |
-| `hpa.yaml` | `HorizontalPodAutoscaler` scaling the Deployment between 2 and 6 replicas on CPU utilization. |
-| `hpa-runtime-verification.md` | Recorded cluster run of the HPA: scale-up under load and return to `minReplicas`. |
-| `configmap.yaml` | Non-sensitive runtime configuration consumed via `envFrom`. |
-| `service.yaml` | `ClusterIP` Service `ingestion-service` — the in-cluster DNS name other services call. |
-| `service-nodeport.yaml` | `NodePort` Service `ingestion-service-external` — the external entry point. |
+- **Private development cluster.** Run `kubectl apply -k infrastructure/kubernetes/overlays/ingestion-development` to enable the unauthenticated HTTP NodePort on port 30081. Validate it with `scripts/validate-ingestion-external-access.ps1` and pass `-DevelopmentNodePort` to `scripts/validate-network-policies.ps1`. For local access without a NodePort, use `kubectl port-forward svc/ingestion-service 8081:8081`.
+- **Production.** Follow the [secure ingestion runbook](../overlays/ingestion-production/README.md). Producer authentication is enforced on the production ClusterIP as well as through the gateway. The external route accepts only `POST /api/v1/events` over HTTPS. Health and metrics use the ClusterIP and pod endpoints.
 
-Apply the directory as a whole:
-
-```bash
-kubectl apply -f infrastructure/kubernetes/ingestion-service/
-```
-
-## Exposure method: NodePort
-
-External clients reach the ingest API through the `NodePort` Service `ingestion-service-external`, on **port 30081 of any cluster node**:
-
-```text
-http://<node-ip>:30081/api/v1/events
-```
-
-The Service forwards `30081` on the node to the Service port `8081`, and from there to the container's named `http` port (`containerPort: 8081` in `deployment.yaml`). Both Services select the same pods, so an external client and an in-cluster caller hit the same two replicas.
-
-The node port is pinned rather than left to Kubernetes to allocate from the `30000-32767` range. An allocated port changes whenever the Service is recreated, which would invalidate this document and the validation script on every re-apply.
-
-### Why NodePort and not Ingress
-
-An `Ingress` resource does nothing on its own — it is configuration for an ingress controller, and no controller is installed by this repository or by a stock `minikube`/`kind`/Docker Desktop cluster. Shipping an `Ingress` here would produce a manifest that applies cleanly and routes nothing, with no error to explain why.
-
-`NodePort` has no such prerequisite: `kubectl apply` is the whole installation. The cost is that the address is a node IP and a high port rather than a hostname, and that host-based routing, TLS termination, and path rewriting are not available. When an ingress controller becomes part of the platform, `service-nodeport.yaml` is the file that gets replaced — the `ClusterIP` Service and the in-cluster name stay as they are.
-
-### Finding the node address
+## Finding the development node address
 
 The node IP depends on how the cluster runs:
 
@@ -56,7 +26,7 @@ minikube ip
 kubectl port-forward service/ingestion-service-external 8081:8081
 ```
 
-## Verifying external access
+## Verifying development access
 
 Send a request from outside the cluster. The readiness endpoint confirms reachability:
 
@@ -117,10 +87,6 @@ A recorded run of that watch — the HPA reading a real CPU metric, scaling `ing
 
 ### Scaling on request rate as well as CPU
 
-[`../autoscaling/ingestion-service-hpa-custom-metrics.yaml`](../autoscaling/ingestion-service-hpa-custom-metrics.yaml) is an **alternative** to `hpa.yaml`: the same HPA object, with the same target, bounds and behavior windows, plus a second metric — request rate per replica, served from `custom.metrics.k8s.io` by prometheus-adapter (#152). Applying it replaces the CPU-only spec in place; applying this directory afterwards puts the CPU-only spec back.
+[`../autoscaling/ingestion-service-hpa-custom-metrics.yaml`](../autoscaling/ingestion-service-hpa-custom-metrics.yaml) is an **alternative** to `hpa.yaml`: the same HPA object, with the same target, bounds and behavior windows, plus a second metric — request rate per replica, served from `custom.metrics.k8s.io` by prometheus-adapter (#152). Applying it replaces the CPU-only spec in place. Reapplying an ingestion overlay restores the CPU-only HPA.
 
 It needs an in-cluster Prometheus and the adapter installed first; applying it without them leaves the HPA reporting `<unknown>` for the rate metric, which blocks scale-down. The install, verification and rollback steps are in [`../autoscaling/README.md`](../autoscaling/README.md), and the reasoning — including why CPU stays on the HPA and where the 50 rps/replica target comes from — is in [`docs/architecture/custom-metrics-autoscaling.md`](../../../docs/architecture/custom-metrics-autoscaling.md).
-
-## Not configured here
-
-Authentication, TLS termination, and rate limiting are out of scope for the exposure work (#145). Port `30081` serves plain HTTP and accepts any client that can route to a node, so it is an entry point for development and evaluation clusters, not for an untrusted network.

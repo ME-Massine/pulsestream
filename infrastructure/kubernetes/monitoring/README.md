@@ -30,6 +30,7 @@ The release name and namespace are **not** free choices. `prometheus` in `monito
 | `prometheus` | Prometheus' own `/metrics` | Proves the server is collecting even when no platform workload is deployed. |
 | `ingestion-service` | `/actuator/prometheus` on every `ingestion-service` pod, port `http` (8081) | Service metrics, and the source of the `http_requests_per_second` custom metric (#152). |
 | `query-service` | `/actuator/prometheus` on every `query-service` pod, port `http` (8083) | Service metrics. |
+| `ingestion-edge` | Private `metrics` port on the dedicated Traefik release in `ingress-system` | HTTPS router request counters, including edge rejections, when the production gateway is deployed. |
 
 Both service jobs use `kubernetes_sd_configs` with `role: pod` rather than a static or Service target: one target per replica, and each series carries `namespace` and `pod`. Those two labels are what `prometheus-adapter` maps a metric onto a pod with — a Service target would load-balance across replicas and produce one anonymous series that the adapter cannot use.
 
@@ -41,7 +42,7 @@ Its actuator surface — including the state-changing `dlqreplay` endpoint (#125
 
 ### NetworkPolicies and an enforcing CNI
 
-`ingestion-service` admits its `http` port from **any** peer, so it is scraped from any namespace regardless of CNI.
+The ingestion base policy admits the Prometheus server pods in `monitoring` on the `http` port. The private Traefik metrics port is discovered directly on gateway pods and is outside the HTTPS LoadBalancer Service.
 
 `query-service` admits its `http` port from the same namespace, plus one narrowly-scoped exception for this Prometheus: [`../network-policies/query-service.yaml`](../network-policies/query-service.yaml) carries an ingress rule admitting only pods in the `monitoring` namespace that also carry the chart's own server-pod labels (`app.kubernetes.io/name=prometheus`, `app.kubernetes.io/component=server`, `app.kubernetes.io/instance=prometheus` - verified against `helm template` for `prometheus-community/prometheus` 29.27.0). That rule is what lets a Prometheus installed as documented above scrape `query-service` on a cluster whose CNI enforces NetworkPolicy (Calico, Cilium); it does not admit any other pod placed in `monitoring`. On kind/kindnet and Docker Desktop, which do not enforce NetworkPolicy, `query-service` was already reachable regardless.
 

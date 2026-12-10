@@ -51,10 +51,9 @@ kubectl rollout restart deployment/ingestion-service
 kubectl rollout restart deployment/telemetry-processor
 ```
 
-If the NetworkPolicies are applied, re-apply the two that gained an OTLP egress rule:
+Apply the updated [ingestion overlay](../ingestion-service/README.md) and processor policy for OTLP egress:
 
 ```powershell
-kubectl apply -f infrastructure/kubernetes/network-policies/ingestion-service.yaml
 kubectl apply -f infrastructure/kubernetes/network-policies/telemetry-processor.yaml
 ```
 

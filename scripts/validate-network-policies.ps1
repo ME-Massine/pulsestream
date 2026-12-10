@@ -11,7 +11,8 @@
 # infrastructure/kubernetes/network-policies/README.md.
 [CmdletBinding()]
 param(
-    [string] $Namespace = "default"
+    [string] $Namespace = "default",
+    [switch] $DevelopmentNodePort
 )
 
 $ErrorActionPreference = "Stop"
@@ -266,7 +267,7 @@ function Get-NetworkPolicy {
     param([string] $Name)
     $json = Invoke-KubectlChecked `
         -KubectlArgs @("get", "networkpolicy", $Name, "--namespace", $Namespace, "-o", "json") `
-        -ErrorContext "NetworkPolicy '$Name' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/network-policies/"
+        -ErrorContext "NetworkPolicy '$Name' was not found in namespace '$Namespace'. Apply the ingestion overlay and infrastructure/kubernetes/network-policies/ as documented."
     return $json | ConvertFrom-Json
 }
 
@@ -312,10 +313,34 @@ Write-Host "Validating platform-isolation NetworkPolicies in namespace '$Namespa
 $ingestion = Get-NetworkPolicy -Name "ingestion-service"
 Assert-CommonShape -Policy $ingestion -Name "ingestion-service" -ExpectedAppLabel "ingestion-service"
 
-Confirm-Condition `
-    -Condition (Test-IngressAllPeersOnPort $ingestion "http" "TCP") `
-    -SuccessMessage "ingestion-service admits the 'http' port from any peer (NodePort/probe traffic arrives as a node IP no selector can match)" `
-    -FailureMessage "ingestion-service has no ingress rule opening the 'http' port to all peers. External NodePort clients (#145) are SNATed to a node IP and would be blocked"
+if ($DevelopmentNodePort) {
+    Confirm-Condition `
+        -Condition (Test-IngressAllPeersOnPort $ingestion "http" "TCP") `
+        -SuccessMessage "Development ingestion permits NodePort clients on the HTTP port" `
+        -FailureMessage "Development ingestion requires the development overlay's open HTTP rule"
+}
+else {
+    $ingestionRules = @($ingestion.spec.ingress)
+    $peers = @($ingestionRules | ForEach-Object { $_.from })
+    $traefik = @($peers | Where-Object {
+        $_.namespaceSelector.matchLabels.'kubernetes.io/metadata.name' -eq 'ingress-system' -and
+        $_.podSelector.matchLabels.'app.kubernetes.io/name' -eq 'traefik' -and
+        $_.podSelector.matchLabels.'app.kubernetes.io/instance' -eq 'ingestion-edge-ingress-system'
+    })
+    $prometheus = @($peers | Where-Object {
+        $_.namespaceSelector.matchLabels.'kubernetes.io/metadata.name' -eq 'monitoring' -and
+        $_.podSelector.matchLabels.'app.kubernetes.io/name' -eq 'prometheus' -and
+        $_.podSelector.matchLabels.'app.kubernetes.io/instance' -eq 'prometheus' -and
+        $_.podSelector.matchLabels.'app.kubernetes.io/component' -eq 'server'
+    })
+    Confirm-Condition `
+        -Condition ($ingestionRules.Count -eq 1 -and @($ingestionRules[0].ports).Count -eq 1 -and
+                    (Test-RuleHasPort $ingestionRules[0] "http" "TCP") -and
+                    $traefik.Count -eq 1 -and $prometheus.Count -eq 1 -and $peers.Count -eq 3 -and
+                    @($peers | Where-Object { $_.podSelector -and -not $_.namespaceSelector -and -not $_.ipBlock }).Count -eq 1) `
+        -SuccessMessage "Ingestion HTTP ingress admits the same namespace and selected Traefik and monitoring workloads" `
+        -FailureMessage "Ingestion HTTP ingress must be restricted to the same namespace and selected Traefik and monitoring workloads"
+}
 
 Confirm-Condition `
     -Condition (Test-KafkaEgress $ingestion) `

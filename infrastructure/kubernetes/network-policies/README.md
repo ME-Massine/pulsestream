@@ -30,7 +30,7 @@ Two rules apply throughout:
 
 | Service | Ingress allowed | Egress allowed |
 | :--- | :--- | :--- |
-| `ingestion-service` | 8081 from **any** peer | DNS, Kafka `:9092`, OTLP `:4318` to `otel-collector` |
+| `ingestion-service` | 8081 from same-namespace peers, Traefik, and the Prometheus server | DNS, Kafka `:9092`, OTLP `:4318` to `otel-collector`, and private Redis `:6379` in production |
 | `telemetry-processor` | 8082 from the labelled `service-connectivity-probe` only | DNS, Kafka `:9092`, Postgres `:5432`, OTLP `:4318` to `otel-collector` |
 | `query-service` | 8083 from the **same namespace**, plus the `monitoring` Prometheus server pods (#154) | DNS, Postgres `:5432` |
 
@@ -40,7 +40,7 @@ Everything absent from this table is blocked when the CNI enforces policy — fo
 
 ### Three deliberate design points
 
-**`ingestion-service` port 8081 is open to every peer.** External producers reach it through the NodePort Service (#145), whose default `externalTrafficPolicy: Cluster` SNATs the client to a node IP; kubelet probes also arrive as a node IP. Neither is a pod, so no selector can match them, and the endpoint is meant to be reachable by "anything that can reach a node" (#145). 8081 is therefore left open while every other port on those pods stays denied.
+**Ingestion exposure follows the deployment overlay.** Production admits the named Traefik and Prometheus workloads and same-namespace callers. The development overlay opens TCP 8081 so NodePort traffic can reach the pods. Both modes use the same NetworkPolicy name, so applying the production overlay replaces the development rule.
 
 **Postgres egress is scoped by port, not by a Postgres label.** Both `telemetry-processor` and `query-service` allow egress to TCP 5432 within their own namespace (`podSelector: {}`) rather than to a labelled Postgres pod, because the Postgres workload is provisioned separately and its labels are not fixed here. Tighten it to a specific `podSelector` once Postgres provisioning lands. An external or cross-namespace database requires an explicit peer change alongside the datasource URL.
 
@@ -74,6 +74,8 @@ kubectl apply -f infrastructure/kubernetes/network-policies/
 kubectl get networkpolicies
 ```
 
+The [ingestion overlay](../ingestion-service/README.md) applies the policy for the selected exposure mode.
+
 ## Verify structure
 
 `validate-network-policies.ps1` asserts the applied policies are shaped correctly — the right pods are selected, both directions are default-denied, DNS is allowed, and each service's required allows are present. It is CNI-independent, so it is the check that means something on a non-enforcing dev cluster.
@@ -82,7 +84,7 @@ kubectl get networkpolicies
 .\scripts\validate-network-policies.ps1
 ```
 
-Override `-Namespace` if the workloads run elsewhere.
+Override `-Namespace` if the workloads run elsewhere. Pass `-DevelopmentNodePort` when validating the development overlay.
 
 The OTLP egress rules are covered there too, and the check inspects peer structure rather than just the port: it requires the collector's `namespaceSelector` and `podSelector` to sit on **one** peer element. Splitting them across two peers turns their AND into an OR, which reaches every pod in `observability` and every pod labelled `otel-collector` anywhere else while the port and the labels all still look right. `query-service` is asserted to have no 4318 egress at all, since it emits no spans.
 
@@ -92,10 +94,10 @@ The OTLP egress rules are covered there too, and the check inspects peer structu
 
 The checks below only demonstrate isolation on a CNI that enforces NetworkPolicy (see the table above). On a non-enforcing cluster every probe reports "reachable"; that is the CNI, not a broken policy.
 
-**Ingress — an allowed inbound path answers, a denied one does not.** An ordinary throwaway pod in the same namespace is admitted by `ingestion-service` (open to all) but not by `telemetry-processor` (only the specifically labelled service-connectivity probe is admitted):
+**Ingress — an allowed inbound path answers, a denied one does not.** An ordinary throwaway pod in the same namespace is admitted by `ingestion-service` (same-namespace peer) but not by `telemetry-processor` (only the specifically labelled service-connectivity probe is admitted):
 
 ```bash
-# Allowed: ingestion-service is open on 8081.
+# Allowed: the probe is in the ingestion workload's namespace.
 kubectl run np-probe --rm -it --restart=Never --image=curlimages/curl -- \
   curl -sS -o /dev/null -w '%{http_code}\n' --max-time 5 http://ingestion-service:8081/readyz
 # expect: 200
@@ -158,6 +160,5 @@ kubectl run np-egress --rm -it --restart=Never \
 Each is a separate concern:
 
 - **Kafka listener security** — TLS and authentication on the broker listener (#275). These policies restrict *who can open a TCP connection* to the brokers; they do not encrypt or authenticate it.
-- **Ingestion authentication / TLS** — securing the external ingest entry point (#273). 8081 stays open at the network layer here.
 - **Service mesh and zero-trust / mTLS** — explicitly out of scope for #147.
 - **Policies for infrastructure pods** — Kafka, Postgres, and (later) the observability stack are not selected by these policies.

@@ -146,6 +146,25 @@ scrapeConfigs:
           - __meta_kubernetes_pod_node_name
         target_label: node
 
+  # Private Traefik per-router counters, including requests rejected at the edge.
+  ingestion-edge:
+    enabled: true
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - ingress-system
+    relabel_configs:
+      - source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+          - __meta_kubernetes_pod_container_port_name
+        action: keep
+        regex: ingestion-edge-ingress-system;metrics
+      - source_labels:
+          - __meta_kubernetes_pod_phase
+        action: drop
+        regex: (Succeeded|Failed)
+
   # query-service. Same shape as above; the read API exposes the identical
   # actuator surface on its own port (8083, named `http`).
   query-service:
