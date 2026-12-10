@@ -27,7 +27,7 @@ services:
   with `--release 25`.
 - CI service verification and CodeQL builds run on Temurin 25.
 - Container images build on `eclipse-temurin:25-jdk` with SHA-256-pinned Maven
-  3.10.1, matching the version and ZIP checksum of the committed wrappers,
+  3.10.2, matching the version and ZIP checksum of the committed wrappers,
   and run on `eclipse-temurin:25-jre-jammy`.
 
 Non-LTS Java releases are not adopted for builds or runtimes.
@@ -53,8 +53,9 @@ declined in favour of the next LTS release, delivered as one coordinated change.
 
 The Docker configuration in `.github/dependabot.yml` retains an ignore rule for
 the `maven` image in all three service directories. Current builders install
-Maven directly from its verified Apache distribution because the matching
-`maven:3.10.1-eclipse-temurin-25` tag was unavailable. The container build
+Maven directly from its verified Apache distribution. This bootstrap was adopted
+while the matching `maven:3.10.1-eclipse-temurin-25` tag was unavailable, and is
+retained so that wrappers and builders share one checksum. The container build
 standard documents the checksum-enforced bootstrap. Maven distribution updates,
 including fixes on Java 25, require a coordinated change to the Dockerfile
 bootstrap and Maven wrappers.
