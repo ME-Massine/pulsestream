@@ -93,7 +93,13 @@ public class DlqReplayService {
         }
 
         Set<String> selection = Set.copyOf(eventIds);
-        Map<TopicPartition, DlqReplayPartitionRange> boundary = boundarySnapshotter.snapshot();
+        Map<TopicPartition, DlqReplayPartitionRange> boundary;
+        try {
+            boundary = boundarySnapshotter.snapshot();
+        } catch (RuntimeException ex) {
+            replaySession.recordStartFailure();
+            throw ex;
+        }
         replaySession.begin(selection, boundary);
 
         if (replaySession.claimCompletionIfBoundaryReached()) {
@@ -111,7 +117,14 @@ public class DlqReplayService {
                 selection.size(),
                 boundary.size()
         );
-        container.start();
+        long runId = replaySession.currentRunId();
+        try {
+            container.start();
+        } catch (RuntimeException ex) {
+            replaySession.recordFailure(runId);
+            replaySession.clearIfRunIs(runId);
+            throw ex;
+        }
 
         return statusOf(container);
     }
@@ -125,6 +138,7 @@ public class DlqReplayService {
      */
     public synchronized DlqReplayStatus stop() {
         MessageListenerContainer container = requireContainer();
+        replaySession.recordCancellation();
 
         if (container.isRunning()) {
             log.info("Stopping DLQ replay listener '{}'", DeadLetterEventConsumer.LISTENER_ID);

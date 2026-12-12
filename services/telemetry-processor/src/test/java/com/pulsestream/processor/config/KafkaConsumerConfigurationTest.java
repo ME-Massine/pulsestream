@@ -2,6 +2,7 @@ package com.pulsestream.processor.config;
 
 import com.pulsestream.processor.model.DeadLetterEvent;
 import com.pulsestream.processor.service.DlqReplaySession;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -19,6 +20,7 @@ class KafkaConsumerConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(TestConfiguration.class)
+            .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
             .withBean(DlqReplaySession.class)
             .withPropertyValues(
                     "pulsestream.kafka.bootstrap-servers=localhost:9092",

@@ -117,5 +117,17 @@ spec:
   # Only the Topic Operator is enabled. The User Operator stays off: it manages
   # KafkaUser resources for authenticated clients, and this listener is plaintext
   # with no authentication.
+  kafkaExporter:
+    groupRegex: '^telemetry-processor$'
+    topicRegex: '^telemetry[.]events[.]raw$'
+    showAllOffsets: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+
   entityOperator:
     topicOperator: {}

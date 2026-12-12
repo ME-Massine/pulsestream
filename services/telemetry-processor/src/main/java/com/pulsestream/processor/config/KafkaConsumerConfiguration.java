@@ -139,10 +139,12 @@ public class KafkaConsumerConfiguration {
                 Consumer<?, ?> consumer,
                 MessageListenerContainer container
         ) {
+            long runId = replaySession.currentRunId();
+            replaySession.recordFailure(runId);
             try {
                 super.handleRemaining(thrownException, records, consumer, container);
             } finally {
-                replaySession.clear();
+                replaySession.clearIfRunIs(runId);
             }
         }
 
@@ -154,10 +156,12 @@ public class KafkaConsumerConfiguration {
                 MessageListenerContainer container,
                 Runnable invokeListener
         ) {
+            long runId = replaySession.currentRunId();
+            replaySession.recordFailure(runId);
             try {
                 super.handleBatch(thrownException, data, consumer, container, invokeListener);
             } finally {
-                replaySession.clear();
+                replaySession.clearIfRunIs(runId);
             }
         }
 
@@ -168,10 +172,12 @@ public class KafkaConsumerConfiguration {
                 MessageListenerContainer container,
                 boolean batchListener
         ) {
+            long runId = replaySession.currentRunId();
+            replaySession.recordFailure(runId);
             try {
                 super.handleOtherException(thrownException, consumer, container, batchListener);
             } finally {
-                replaySession.clear();
+                replaySession.clearIfRunIs(runId);
             }
         }
     }

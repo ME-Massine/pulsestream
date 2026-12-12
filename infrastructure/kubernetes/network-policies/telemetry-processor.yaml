@@ -3,13 +3,11 @@
 # Self-contained policy: `policyTypes: [Ingress, Egress]` default-denies both
 # directions on the selected pods, and the rules below are the only holes.
 #
-# telemetry-processor has the tightest posture of the three services: its only
-# in-cluster HTTP caller is the explicitly labelled connectivity probe from
-# validate-service-connectivity.ps1. Every ordinary pod remains denied. Its
+# telemetry-processor has the tightest posture of the three services: its
+# in-cluster HTTP callers are the labelled connectivity probe and Prometheus. Its
 # egress is limited to its two backends, Kafka and Postgres, plus DNS.
 #
-# ENFORCEMENT DEPENDS ON THE CNI (kindnet / Docker Desktop do not enforce
-# NetworkPolicy; Calico / Cilium do). See README.md in this directory.
+# Enforcement requires a NetworkPolicy-capable CNI. See README.md in this directory.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -29,8 +27,7 @@ spec:
     - Egress
   # The repository's service-connectivity validator (#146) proves the ClusterIP
   # route from a short-lived pod carrying both labels below. This narrow rule
-  # preserves that operational validation path while every ordinary pod stays
-  # denied. With no namespaceSelector, the pod must also be in this namespace.
+  # preserves that operational validation path. The probe must also be in this namespace.
   # Kubelet probes arrive from the node and are handled separately by the CNI.
   ingress:
     - from:
@@ -38,6 +35,18 @@ spec:
             matchLabels:
               app.kubernetes.io/name: service-connectivity-probe
               app.kubernetes.io/part-of: pulsestream
+      ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+              app.kubernetes.io/instance: prometheus
       ports:
         - port: http
           protocol: TCP

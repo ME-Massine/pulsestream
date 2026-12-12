@@ -1,5 +1,7 @@
 package com.pulsestream.processor.service;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +45,62 @@ public class DlqReplaySession {
     private final Set<TopicPartition> idlePartitions = ConcurrentHashMap.newKeySet();
 
     private final AtomicBoolean completionClaimed = new AtomicBoolean();
+    // Guarded by the session monitor together with begin, clear and completion claims.
+    private boolean terminalRecorded;
+    private final Counter started;
+    private final Counter completed;
+    private final Counter failed;
+    private final Counter cancelled;
+    private final Counter startFailed;
+    private final Counter selected;
+    private final Counter published;
+
+    public DlqReplaySession(MeterRegistry registry) {
+        started = runCounter(registry, "started");
+        completed = runCounter(registry, "completed");
+        failed = runCounter(registry, "failed");
+        cancelled = runCounter(registry, "cancelled");
+        startFailed = runCounter(registry, "start_failed");
+        selected = selectedCounter(registry, "attempted");
+        published = selectedCounter(registry, "published");
+    }
+
+    private static Counter runCounter(MeterRegistry registry, String outcome) {
+        return Counter.builder("pulsestream.replay.runs").description("DLQ replay lifecycle outcomes")
+                .tag("outcome", outcome).register(registry);
+    }
+
+    private static Counter selectedCounter(MeterRegistry registry, String outcome) {
+        return Counter.builder("pulsestream.replay.selected.records").description("Selected DLQ replay records")
+                .tag("outcome", outcome).register(registry);
+    }
+
+    public void recordStartFailure() {
+        startFailed.increment();
+    }
+
+    public void recordSelected() {
+        selected.increment();
+    }
+
+    public void recordPublished() {
+        published.increment();
+    }
+
+    public synchronized void recordFailure(long expectedRunId) {
+        if (runId.get() == expectedRunId) recordTerminal(failed);
+    }
+
+    synchronized void recordCancellation() {
+        recordTerminal(cancelled);
+    }
+
+    private void recordTerminal(Counter counter) {
+        if (!terminalRecorded && !selectedEventIds.get().isEmpty()) {
+            terminalRecorded = true;
+            counter.increment();
+        }
+    }
 
     /**
      * Monotonically increasing id of the current replay run. Asynchronous cleanup (the container
@@ -69,7 +127,9 @@ public class DlqReplaySession {
                 scannedOffsets.put(partition, range.startOffset()));
         partitionRanges.set(immutableRanges);
         completionClaimed.set(false);
+        terminalRecorded = false;
         selectedEventIds.set(Set.copyOf(eventIds));
+        started.increment();
     }
 
     /**
@@ -139,7 +199,7 @@ public class DlqReplaySession {
      * Atomically claims completion once every partition has reached its trigger-time end offset.
      * Only the caller that changes the completion state receives {@code true}.
      */
-    public boolean claimCompletionIfBoundaryReached() {
+    public synchronized boolean claimCompletionIfBoundaryReached() {
         if (!isActive()) {
             return false;
         }
@@ -147,7 +207,11 @@ public class DlqReplaySession {
         boolean boundaryReached = partitionRanges.get().keySet().stream()
                 .allMatch(this::isScannedToBoundary);
 
-        return boundaryReached && completionClaimed.compareAndSet(false, true);
+        if (boundaryReached && completionClaimed.compareAndSet(false, true)) {
+            recordTerminal(completed);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -166,7 +230,7 @@ public class DlqReplaySession {
      *
      * @param newlyIdlePartitions the partitions assigned to the child container that went idle
      */
-    public boolean claimIdleFallbackStop(Collection<TopicPartition> newlyIdlePartitions) {
+    public synchronized boolean claimIdleFallbackStop(Collection<TopicPartition> newlyIdlePartitions) {
         if (!isActive()) {
             return false;
         }
@@ -182,7 +246,11 @@ public class DlqReplaySession {
         boolean everyPartitionSettled = partitionRanges.get().keySet().stream()
                 .allMatch(partition -> isScannedToBoundary(partition) || idlePartitions.contains(partition));
 
-        return everyPartitionSettled && completionClaimed.compareAndSet(false, true);
+        if (everyPartitionSettled && completionClaimed.compareAndSet(false, true)) {
+            recordTerminal(failed);
+            return true;
+        }
+        return false;
     }
 
     private boolean isScannedToBoundary(TopicPartition partition) {

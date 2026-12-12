@@ -196,13 +196,8 @@ function Test-IngressFromSameNamespaceOnPort {
 # one rule, one named port, and one same-namespace peer carrying both fixed
 # labels. Requiring the complete shape prevents an additional broad peer or port
 # from being mistaken for the narrow exception.
-function Test-IngressOnlyFromConnectivityProbe {
-    param($Policy)
-
-    $rules = @($Policy.spec.ingress | Where-Object { $null -ne $_ })
-    if ($rules.Count -ne 1) { return $false }
-
-    $rule = $rules[0]
+function Test-IngressFromConnectivityProbe {
+    param($Rule)
     if (@($rule.ports).Count -ne 1 -or -not (Test-RuleHasPort $rule "http" "TCP")) {
         return $false
     }
@@ -259,6 +254,23 @@ function Test-IngressFromMonitoringPrometheusOnPort {
         }
     }
     return $false
+}
+
+function Test-ProcessorIngress {
+    param($Policy)
+
+    $rules = @($Policy.spec.ingress)
+    if ($rules.Count -ne 2) { return $false }
+    $probe = @($rules | Where-Object { Test-IngressFromConnectivityProbe $_ })
+    $monitoring = @($rules | Where-Object { -not (Test-IngressFromConnectivityProbe $_) })
+    if ($probe.Count -ne 1 -or $monitoring.Count -ne 1) { return $false }
+
+    $rule = $monitoring[0]
+    $peer = @($rule.from)[0]
+    if (@($rule.ports).Count -ne 1 -or @($rule.from).Count -ne 1 -or $null -eq $peer) { return $false }
+
+    return (Test-IngressFromMonitoringPrometheusOnPort $Policy "http" "TCP") -and
+           ($null -eq $rule.ports[0].endPort)
 }
 
 # --- Load a policy -----------------------------------------------------------
@@ -334,9 +346,9 @@ $processor = Get-NetworkPolicy -Name "telemetry-processor"
 Assert-CommonShape -Policy $processor -Name "telemetry-processor" -ExpectedAppLabel "telemetry-processor"
 
 Confirm-Condition `
-    -Condition (Test-IngressOnlyFromConnectivityProbe $processor) `
-    -SuccessMessage "telemetry-processor admits only the labelled service-connectivity probe on the 'http' port" `
-    -FailureMessage "telemetry-processor ingress is not limited to one same-namespace service-connectivity-probe peer on the 'http' port"
+    -Condition (Test-ProcessorIngress $processor) `
+    -SuccessMessage "telemetry-processor admits the labelled connectivity probe and monitoring Prometheus on HTTP" `
+    -FailureMessage "telemetry-processor ingress is not limited to the connectivity probe and monitoring Prometheus on HTTP"
 
 Confirm-Condition `
     -Condition (Test-KafkaEgress $processor) `
