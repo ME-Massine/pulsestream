@@ -17,14 +17,14 @@ Each service uses a two-stage build:
 ```dockerfile
 FROM eclipse-temurin:25-jdk AS builder
 
-ADD --checksum=sha256:7d69999d218e025cf1c14691ba748a09706e47999bd505009403cef9d757c2df \
-    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.zip /tmp/apache-maven.zip
+ADD --checksum=sha256:2de8fb0ea3128cf57d070602a2aa05821647943e1e09bd36f29eb1f7b2bd935d \
+    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.zip /tmp/apache-maven.zip
 RUN mkdir -p /opt/maven \
     && cd /opt/maven \
     && jar -xf /tmp/apache-maven.zip \
-    && chmod +x apache-maven-3.10.2/bin/mvn \
+    && chmod +x apache-maven-3.10.3/bin/mvn \
     && rm /tmp/apache-maven.zip
-ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.2
+ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.3
 ENV PATH="${MAVEN_HOME}/bin:${PATH}"
 
 WORKDIR /app
@@ -38,7 +38,7 @@ RUN mvn clean package -DskipTests
 RUN java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
 ```
 
-* The builder installs Maven 3.10.2 from the same SHA-256-pinned ZIP as the
+* The builder installs Maven 3.10.3 from the same SHA-256-pinned ZIP as the
   service wrappers, using the JDK's `jar` tool. Builds require Docker BuildKit
   with support for [`ADD --checksum`](https://docs.docker.com/reference/dockerfile/#add---checksum).
   A checksum mismatch stops the build. No Maven image tag for Java 26 is used.
@@ -83,7 +83,7 @@ ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.la
 
 | Concern            | Standard                                                                                   |
 | ------------------ | ------------------------------------------------------------------------------------------ |
-| Base (build) image | `eclipse-temurin:25-jdk` with checksum-pinned Maven 3.10.2                                  |
+| Base (build) image | `eclipse-temurin:25-jdk` with checksum-pinned Maven 3.10.3                                  |
 | Base (runtime) image | `eclipse-temurin:25-jre-jammy` (JRE only, smaller runtime)                                |
 | Build strategy     | Multi-stage; Spring Boot layered jar extracted with the `tools` jar mode                    |
 | Non-root execution | Dedicated `spring` user/group; `/app` owned by `spring`; `USER spring:spring`              |

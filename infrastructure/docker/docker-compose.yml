@@ -84,11 +84,10 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      # PostgreSQL 18 images keep PGDATA in a major-version subdirectory
-      # (/var/lib/postgresql/18/docker), so the volume is mounted one level up.
-      # Version 16 data lived in postgres_data and needs a dump/restore to move
-      # here (see README: "PostgreSQL 18 upgrade").
-      - postgres18_data:/var/lib/postgresql
+      # Keep each PostgreSQL major in its own volume. PostgreSQL 19 uses
+      # /var/lib/postgresql/19/docker; migrate 18 data with dump/restore.
+      # See README: "PostgreSQL 19 upgrade" before starting an existing stack.
+      - postgres19_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pulsestream} -d ${POSTGRES_DB:-pulsestream}"]
       interval: 10s
@@ -146,7 +145,7 @@ services:
       - pulsestream-net
 
   grafana:
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.4.0
     container_name: pulsestream-grafana
     depends_on:
       - prometheus
@@ -166,7 +165,7 @@ services:
 
 volumes:
   kafka_kraft_data:
-  postgres18_data:
+  postgres19_data:
   redis_data:
   prometheus_data:
   grafana_data:

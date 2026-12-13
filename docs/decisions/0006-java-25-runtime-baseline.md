@@ -27,7 +27,7 @@ services:
   with `--release 25`.
 - CI service verification and CodeQL builds run on Temurin 25.
 - Container images build on `eclipse-temurin:25-jdk` with SHA-256-pinned Maven
-  3.10.2, matching the version and ZIP checksum of the committed wrappers,
+  3.10.3, matching the version and ZIP checksum of the committed wrappers,
   and run on `eclipse-temurin:25-jre-jammy`.
 
 Non-LTS Java releases are not adopted for builds or runtimes.
