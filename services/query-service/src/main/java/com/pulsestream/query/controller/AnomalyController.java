@@ -1,9 +1,11 @@
 package com.pulsestream.query.controller;
 
 import com.pulsestream.query.dto.AnomalyPage;
+import com.pulsestream.query.exception.QueryExceptionHandler;
 import com.pulsestream.query.exception.TenantIdentityException;
 import com.pulsestream.query.service.AnomalyQuery;
 import com.pulsestream.query.service.AnomalyService;
+import jakarta.servlet.http.HttpServletRequest;
 import java.security.Principal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,9 +42,8 @@ public class AnomalyController {
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
-    public ResponseEntity<ProblemDetail> databaseUnavailable(Exception ex) {
+    public ResponseEntity<ProblemDetail> databaseUnavailable(Exception ex, HttpServletRequest request) {
         log.warn("Anomaly database access failed", ex);
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
-                .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "Anomalies are temporarily unavailable."));
+        return QueryExceptionHandler.problem(HttpStatus.SERVICE_UNAVAILABLE, "Anomalies are temporarily unavailable.", request);
     }
 }

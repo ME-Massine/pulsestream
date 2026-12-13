@@ -1,13 +1,13 @@
 FROM eclipse-temurin:25-jdk AS builder
 
-ADD --checksum=sha256:9c1ef9174ef250a5009ed0dec97cbe8699acf7479add4e62bf7b0ea791c0adb5 \
-    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.1/apache-maven-3.10.1-bin.zip /tmp/apache-maven.zip
+ADD --checksum=sha256:7d69999d218e025cf1c14691ba748a09706e47999bd505009403cef9d757c2df \
+    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.zip /tmp/apache-maven.zip
 RUN mkdir -p /opt/maven \
     && cd /opt/maven \
     && jar -xf /tmp/apache-maven.zip \
-    && chmod +x apache-maven-3.10.1/bin/mvn \
+    && chmod +x apache-maven-3.10.2/bin/mvn \
     && rm /tmp/apache-maven.zip
-ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.1
+ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.2
 ENV PATH="${MAVEN_HOME}/bin:${PATH}"
 
 WORKDIR /app
