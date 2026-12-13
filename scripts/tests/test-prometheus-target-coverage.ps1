@@ -73,6 +73,44 @@ scrape_configs:
       - source_labels:
           - __meta_kubernetes_pod_name
         target_label: pod
+  - job_name: telemetry-processor
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_name
+        action: keep
+        regex: telemetry-processor
+      - source_labels:
+          - __meta_kubernetes_pod_container_port_name
+        action: keep
+        regex: http
+      - source_labels:
+          - __meta_kubernetes_namespace
+        target_label: namespace
+      - source_labels:
+          - __meta_kubernetes_pod_name
+        target_label: pod
+  - job_name: kafka-exporter
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels:
+          - __meta_kubernetes_pod_label_strimzi_io_name
+        action: keep
+        regex: pulsestream-kafka-exporter
+      - source_labels:
+          - __meta_kubernetes_pod_container_port_name
+        action: keep
+        regex: tcp-prometheus
+      - source_labels:
+          - __meta_kubernetes_namespace
+        target_label: namespace
+      - source_labels:
+          - __meta_kubernetes_pod_name
+        target_label: pod
 '@
 
 $configMapJson = [pscustomobject]@{
@@ -119,7 +157,11 @@ function New-VectorJson {
     param([object[]] $Samples)
     $result = @($Samples | ForEach-Object {
         [pscustomobject]@{
-            metric = [pscustomobject]@{ namespace = $global:PulseStreamWorkloadNamespace; pod = $_.pod }
+            metric = [pscustomobject]@{
+                namespace = $global:PulseStreamWorkloadNamespace
+                pod       = $_.pod
+                partition = $_.partition
+            }
             value  = @(0, $_.value)
         }
     })
@@ -130,7 +172,8 @@ $global:PulseStreamWorkloadNamespace = $WorkloadNamespace
 $global:PulseStreamTargetNamespaceOverrides = @{}
 $global:PulseStreamReadyPods = @{
     "ingestion-service" = @("ingestion-service-a", "ingestion-service-b")
-    "query-service"     = @("query-service-a", "query-service-b")
+    "query-service" = @("query-service-a", "query-service-b")
+    "telemetry-processor" = @("telemetry-processor-a")
 }
 # Mutated per scenario: which pods get a target/up=1/jvm_info sample, and how
 # many times.
@@ -143,6 +186,11 @@ function Reset-PulseStreamCoverage {
             Targets = @("ingestion-service-a", "ingestion-service-b")
             Up      = @("ingestion-service-a", "ingestion-service-b")
             Jvm     = @("ingestion-service-a", "ingestion-service-b")
+        }
+        "telemetry-processor" = @{
+            Targets = @("telemetry-processor-a")
+            Up      = @("telemetry-processor-a")
+            Jvm     = @("telemetry-processor-a")
         }
         "query-service" = @{
             Targets = @("query-service-a", "query-service-b")
@@ -182,6 +230,10 @@ function global:kubectl {
                 $podsByJob[$jobName] = $global:PulseStreamCoverage[$jobName].Targets
             }
             return New-TargetsJson -PodsByJob $podsByJob
+        }
+
+        if ($path -like "*query=kafka_consumergroup_lag*") {
+            return New-VectorJson -Samples @(@{ pod = "pulsestream-kafka-exporter-a"; partition = "0"; value = "0" })
         }
 
         if ($path -like "*query=up*job*") {

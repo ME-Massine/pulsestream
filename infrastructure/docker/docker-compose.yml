@@ -113,6 +113,19 @@ services:
     networks:
       - pulsestream-net
 
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.10.0
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    command:
+      - "--kafka.server=kafka:29092"
+      - "--group.filter=^telemetry-processor$"
+      - '--topic.filter=^telemetry[.]events[.]raw$'
+    networks:
+      - pulsestream-net
+
   prometheus:
     image: prom/prometheus:v3.16.0
     container_name: pulsestream-prometheus

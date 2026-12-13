@@ -421,7 +421,11 @@ the `Jaeger` UI at `http://localhost:16686` by searching for both the
 - `Kafka` is exposed on `localhost:9092` for local development.
 - Internal `Docker` network communication uses the `kafka:29092` listener.
 - Topics are created by the `kafka-init` one-shot container, which exits after completion.
-- `Prometheus` scrapes `ingestion-service` (`host.docker.internal:8081/actuator/prometheus`) at a 15s interval, in addition to itself. The service runs on the host, not in `Docker Compose`, so `extra_hosts` maps `host.docker.internal` to the host gateway.
+- Prometheus scrapes ingestion at `host.docker.internal:8081/actuator/prometheus`,
+  the processor at `host.docker.internal:8082/metrics`, and the Compose Kafka
+  exporter at `kafka-exporter:9308/metrics` every 15 seconds. The Java services
+  run on the host. See the [pipeline metrics guide](../../docs/architecture/pipeline-metrics.md)
+  for lag and dashboard validation.
 - `Grafana` uses the credentials defined in `.env`, persists data in the `grafana_data` volume, and provisions `Prometheus` as its default datasource.
 - `Jaeger` runs as an all-in-one container with the OTLP receiver enabled; traces are stored in memory and reset when the container restarts.
 - `Kafka topics` are managed manually or via scripts defined in the project and follow the naming convention `telemetry.events.*`.
