@@ -166,7 +166,7 @@ three replicas are the useful ceiling and two replicas divide all three
 partitions. For concurrency `C`, `ceil(3 / C)` replicas provide enough consumer
 slots; additional slots may be idle depending on assignment. Raising concurrency
 does not increase partition throughput capacity. The existing CPU HPA stays
-within two to three replicas. Lag-based HPA remains deferred pending #272 and
+within two to three replicas. Kafka lag is available through #272. Lag-based HPA remains deferred pending
 load evidence; database/state pressure is not resolved by adding consumers.
 
 Local Maven integration tests compare 48 readings across three partitions for

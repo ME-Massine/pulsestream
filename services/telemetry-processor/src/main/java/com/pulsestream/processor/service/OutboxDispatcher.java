@@ -1,7 +1,9 @@
 package com.pulsestream.processor.service;
 
 import com.pulsestream.processor.config.TelemetryProcessorKafkaProperties;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +30,8 @@ public class OutboxDispatcher {
     private final KafkaTemplate<String, String> outboxKafkaTemplate;
     private final TelemetryProcessorKafkaProperties properties;
     private final MeterRegistry metrics;
+    private final Map<String, PublicationMeters> publications;
+    private final PublicationMeters otherPublications;
 
     public OutboxDispatcher(JdbcTemplate jdbc, PlatformTransactionManager manager,
             KafkaTemplate<String, String> outboxKafkaTemplate, TelemetryProcessorKafkaProperties properties,
@@ -37,10 +41,27 @@ public class OutboxDispatcher {
         this.outboxKafkaTemplate = outboxKafkaTemplate;
         this.properties = properties;
         this.metrics = metrics;
+        var topics = properties.getTopics();
+        publications = new java.util.HashMap<>();
+        publications.putIfAbsent(topics.getProcessed(), publicationMeters("processed"));
+        publications.putIfAbsent(topics.getAnomalies(), publicationMeters("anomaly"));
+        publications.putIfAbsent(topics.getDlq(), publicationMeters("dlq"));
+        otherPublications = publicationMeters("other");
         metrics.gauge("pulsestream.delivery.pending", this, d -> d.measure("count(*)", ""));
         metrics.gauge("pulsestream.delivery.failed.pending", this, d -> d.measure("count(*)", "AND attempts > 0"));
         metrics.gauge("pulsestream.delivery.oldest.pending.seconds", this,
                 d -> d.measure("COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)", ""));
+    }
+
+    private PublicationMeters publicationMeters(String destination) {
+        return new PublicationMeters(publicationCounter(destination, "success"),
+                publicationCounter(destination, "retry"), publicationCounter(destination, "failure"));
+    }
+
+    private Counter publicationCounter(String destination, String outcome) {
+        return Counter.builder("pulsestream.publications")
+                .description("Downstream Kafka publication outcomes")
+                .tags("destination", destination, "outcome", outcome).register(metrics);
     }
 
     private double measure(String expression, String predicate) {
@@ -90,11 +111,16 @@ public class OutboxDispatcher {
         var message = rows.getFirst();
         if (waitsForEarlierRevision(message.id(), message.key(), source)) return false;
         metrics.counter("pulsestream.delivery.attempts").increment();
-        if (message.attempts() > 0) metrics.counter("pulsestream.delivery.retries").increment();
+        var publication = publications.getOrDefault(message.destination(), otherPublications);
+        if (message.attempts() > 0) {
+            metrics.counter("pulsestream.delivery.retries").increment();
+            publication.retry().increment();
+        }
         try {
             outboxKafkaTemplate.send(message.destination(), message.key(), message.payload())
                     .get(properties.getProducer().getPublishTimeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
+            publication.failure().increment();
             if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
             long backoff = Math.min(60, 1L << Math.min(message.attempts(), 6));
             jdbc.update("""
@@ -111,6 +137,7 @@ public class OutboxDispatcher {
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
+                        publication.success().increment();
                         metrics.counter("pulsestream.delivery.delivered").increment();
                         if (message.attempts() > 0) metrics.counter("pulsestream.delivery.recovered").increment();
                     }
@@ -127,6 +154,7 @@ public class OutboxDispatcher {
                 """, Boolean.class, key, id, source.topic(), source.partition()));
     }
 
+    private record PublicationMeters(Counter success, Counter retry, Counter failure) { }
     private record Source(String topic, int partition) { }
     private record Message(long id, String destination, String key, String payload, int attempts, boolean due) { }
 }

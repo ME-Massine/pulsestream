@@ -6,12 +6,16 @@ import java.util.Set;
 import com.pulsestream.processor.consumer.DeadLetterEventConsumer;
 import com.pulsestream.processor.model.DlqReplayStatus;
 import com.pulsestream.processor.service.DlqReplayService;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
@@ -38,6 +42,17 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureTestRestTemplate
 class DlqReplayActuatorIntegrationTest {
+
+    @TestConfiguration
+    static class MetricsConfiguration {
+        @Bean
+        PrometheusMeterRegistry prometheusMeterRegistry() {
+            return new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        }
+    }
+
+    @Value("${local.server.port}")
+    private int serverPort;
 
     @Value("${local.management.port}")
     private int managementPort;
@@ -117,6 +132,22 @@ class DlqReplayActuatorIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         verify(dlqReplayService).stop();
+    }
+
+    @Test
+    void mainPortServesMetricsAndKeepsReplayOnManagementPort() {
+        String base = "http://localhost:" + serverPort;
+        ResponseEntity<String> response = restTemplate.getForEntity(base + "/metrics", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getContentType().getParameter("version")).isEqualTo("0.0.4");
+        assertThat(response.getBody())
+                .contains("pulsestream_raw_events_consumed_total 0.0",
+                        "pulsestream_processing_duration_seconds_bucket",
+                        "pulsestream_replay_runs_total");
+        assertThat(restTemplate.postForEntity(base + "/actuator/dlqreplay/start",
+                jsonEntity(Map.of("eventIds", "evt-1")), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     private HttpEntity<Object> jsonEntity(Object body) {

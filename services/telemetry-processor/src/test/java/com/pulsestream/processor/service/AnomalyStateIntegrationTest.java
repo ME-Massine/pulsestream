@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -216,7 +217,8 @@ class AnomalyStateIntegrationTest {
         when(outbox.begin(any())).thenReturn(1L);
         var listener = new TelemetryEventConsumer(new TelemetryDeliveryService(
                 new JdbcTransactionManager(jdbc.getDataSource()), outbox, normalizer, broken,
-                kafkaProperties("failure"), tools.jackson.databind.json.JsonMapper.builder().build(), mock(ClassificationCoordinator.class)));
+                kafkaProperties("failure"), tools.jackson.databind.json.JsonMapper.builder().build(), mock(ClassificationCoordinator.class),
+                new SimpleMeterRegistry()));
         var attempted = new CountDownLatch(1);
         container.getContainerProperties().setMessageListener((MessageListener<String, TelemetryEvent>) record -> {
             try { listener.consumeTelemetryRecord(record); } finally { attempted.countDown(); }

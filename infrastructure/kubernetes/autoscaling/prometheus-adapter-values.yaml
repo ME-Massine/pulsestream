@@ -76,15 +76,8 @@ rules:
   # External metrics, served on external.metrics.k8s.io. These belong to
   # something outside the cluster's pod model - here, a Kafka consumer group.
   external:
-    # Consumer lag for telemetry-processor. INERT TODAY: nothing exports
-    # kafka_consumergroup_lag yet (Strimzi's Kafka Exporter is not enabled on
-    # the Kafka CR, and the services do not export lag themselves - #272), so
-    # this rule matches no series and the metric does not appear in the API.
-    #
-    # It ships anyway because it is the metric the autoscaling strategy actually
-    # prefers for a consumer, and a rule with no series is harmless. The HPA
-    # that would consume it is deliberately absent: the processor cannot safely
-    # autoscale until #269, and its useful range is a single replica step.
+    # The Strimzi exporter provides partition lag for the processor raw group.
+    # A lag-based HPA needs a workload-derived target (#277).
     - seriesQuery: 'kafka_consumergroup_lag{topic!="",consumergroup!=""}'
       name:
         matches: "^kafka_consumergroup_lag$"
