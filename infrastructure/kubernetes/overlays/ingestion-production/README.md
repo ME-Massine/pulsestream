@@ -17,7 +17,17 @@ Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HT
    }
    ```
 
-5. Deploy the reviewed ingestion image digest through the release workflow, then apply the production app overlay and confirm Ready pods. Verify a controlled `401` for an unauthenticated POST to the ClusterIP before applying the route. A successful rollout alone can also occur with a pre-#273 image. Remove any legacy `ingestion-service-external` Service explicitly once the secured workload is ready.
+5. For the first secure cutover, schedule an ingestion write outage and pause any reconciler that could restore the old Deployment, HPA, or exposure. In the ingestion namespace, close external exposure, remove the autoscaler, scale the old workload down, and wait for every old pod to exit before replacing it. Skip the scale-down and wait on a fresh install with no ingestion Deployment.
+
+   ```sh
+   kubectl delete ingressroute/ingestion-https --ignore-not-found
+   kubectl delete svc ingestion-service-external --ignore-not-found
+   kubectl delete hpa ingestion-service --ignore-not-found
+   kubectl scale deployment/ingestion-service --replicas=0
+   kubectl wait --for=delete pod -l app.kubernetes.io/name=ingestion-service --timeout=5m
+   ```
+
+   If there are already zero pods, confirm this with the selector and omit the wait. Stop the cutover if any old backend remains. Apply the production overlay with a reviewed authentication-capable image digest. The overlay restores the HPA. Verify each Ready replica rejects an unauthenticated POST with `401` and verify an authenticated write through the ClusterIP before enabling the route.
 
    ```sh
    helm upgrade --install ingestion-edge traefik --repo https://traefik.github.io/charts \
@@ -25,7 +35,6 @@ Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HT
      -f infrastructure/kubernetes/overlays/ingestion-production/traefik-values.yaml
    kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
    kubectl rollout status deployment/ingestion-service
-   kubectl delete svc ingestion-service-external --ignore-not-found
    kubectl apply -f infrastructure/kubernetes/overlays/ingestion-production/edge/certificate.yaml
    kubectl wait certificate/ingestion-tls --for=condition=Ready --timeout=5m
    ```
@@ -38,7 +47,7 @@ Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HT
    kubectl apply -f "$edge/route.yaml"
    ```
 
-   On rollback, delete `ingressroute/ingestion-https` first and keep the legacy NodePort removed. Restore public access after a known-good secured workload passes the boundary checks.
+   Use the production overlay for every secure ingestion upgrade or rollback. Keep the site hostname, Redis CIDR, and Secret configuration in the deployment checkout. If the rollback image predates authentication, withdraw the route and keep ingestion scaled to zero while rolling back other services. Restore ingestion with an authentication-capable release and run the boundary checks before reopening the route.
 
 ## Send telemetry
 
@@ -67,7 +76,7 @@ In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`.
 
 ## Validate the deployment
 
-Use an isolated Kafka deployment or isolated raw and DLQ topics and a dedicated validation producer. Record the Kubernetes/CNI, Traefik, cert-manager, Redis and candidate image versions and the image digest, plus the results below.
+Run `scripts/validate-network-policies.ps1 -Namespace <workload-namespace> -RedisCidr <configured-private-redis-cidr>` and `scripts/validate-prometheus-kubernetes.ps1 -WorkloadNamespace <workload-namespace>` with the production gateway deployed. Use an isolated Kafka deployment or isolated raw and DLQ topics and a dedicated validation producer. Record the Kubernetes/CNI, Traefik, cert-manager, Redis and candidate image versions and the image digest, plus the results below.
 
 - From outside the cluster, verify trusted TLS and hostname, port 80 closed and port 30081 unused. Verify GET health/metrics and POST to any other path are unrouted. Verify a cross-namespace pod outside the allowlist cannot reach the backend, and verify the deployment probes and Prometheus targets stay healthy.
 - Capture latest Kafka offsets on **both** raw and DLQ topics using `kafka-get-offsets.sh --bootstrap-server <broker> --topic <topic> --time latest`. Try absent and invalid tokens, tenant and source mismatches, malformed JSON, an oversized fixed-length body, and an oversized streamed body. Check for 401, 403, 400 and 413. Repeat the unauthenticated probe inside the cluster against the ClusterIP. Confirm both topic offsets stay identical and confirm the expected audit categories without token or body material.

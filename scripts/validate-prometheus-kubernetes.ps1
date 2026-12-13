@@ -112,9 +112,20 @@ Confirm-Condition `
     -SuccessMessage "ConfigMap '$serverName' carries a prometheus.yml key" `
     -FailureMessage "ConfigMap '$serverName' has no 'prometheus.yml' key; the applied scrape configuration cannot be checked"
 
-Confirm-PrometheusScrapeConfig `
-    -Config (ConvertFrom-KubernetesYaml -Text $promConfigText) `
-    -Description "the applied scrape configuration"
+$promConfig = ConvertFrom-KubernetesYaml -Text $promConfigText
+Confirm-PrometheusScrapeConfig -Config $promConfig -Description "the applied scrape configuration"
+
+$gateway = Invoke-KubectlChecked `
+    -KubectlArgs @("get", "deployment", "ingestion-edge-traefik", "-n", "ingress-system", "--ignore-not-found", "-o", "name") `
+    -ErrorContext "Could not check for the production ingestion gateway"
+$jobs = @(Get-PrometheusServiceJobNames)
+if ($gateway.Trim()) {
+    Confirm-Condition `
+        -Condition (@($promConfig.scrape_configs | Where-Object job_name -EQ 'ingestion-edge').Count -eq 1) `
+        -SuccessMessage "The applied scrape configuration has one ingestion-edge job" `
+        -FailureMessage "The applied scrape configuration must have one ingestion-edge job when the production gateway is deployed"
+    $jobs += 'ingestion-edge'
+}
 
 # --- 3. Prometheus is reachable ----------------------------------------------
 Invoke-WithRetry `
@@ -177,12 +188,19 @@ Invoke-WithRetry `
 # closes that gap, and also catches the opposite fault - a pod scraped twice
 # (e.g. a port-name keep rule that lets a second container port through)
 # feeding a duplicated series into any average or sum downstream.
-foreach ($jobName in Get-PrometheusServiceJobNames) {
-    $readyPodNames = Get-ReadyPodNames -Namespace $WorkloadNamespace -AppName $jobName
+foreach ($jobName in $jobs) {
+    $jobNamespace = $WorkloadNamespace
+    if ($jobName -eq 'ingestion-edge') {
+        $jobNamespace = 'ingress-system'
+        $readyPodNames = Get-ReadyPodNames -Namespace $jobNamespace -AppName 'traefik' -Instance 'ingestion-edge-ingress-system'
+    }
+    else {
+        $readyPodNames = Get-ReadyPodNames -Namespace $jobNamespace -AppName $jobName
+    }
     Confirm-Condition `
         -Condition ($readyPodNames.Count -gt 0) `
-        -SuccessMessage "$($readyPodNames.Count) '$jobName' pod(s) are Ready in '$WorkloadNamespace'" `
-        -FailureMessage "No '$jobName' pods are Ready in namespace '$WorkloadNamespace'. Deploy infrastructure/kubernetes/$jobName/ and wait for it to become Ready before validating its scrape coverage"
+        -SuccessMessage "$($readyPodNames.Count) '$jobName' pod(s) are Ready in '$jobNamespace'" `
+        -FailureMessage "No '$jobName' pods are Ready in namespace '$jobNamespace'. Wait for the deployment to become Ready before validating its scrape coverage"
 
     Invoke-WithRetry `
         -TimeoutSeconds $TimeoutSeconds `
@@ -194,7 +212,7 @@ foreach ($jobName in Get-PrometheusServiceJobNames) {
             # pod names, so job+pod alone can falsely satisfy this workload's
             # coverage check with targets from that other deployment.
             $jobTargets = @($targets.data.activeTargets | Where-Object {
-                $_.labels.job -eq $jobName -and $_.labels.namespace -eq $WorkloadNamespace
+                $_.labels.job -eq $jobName -and $_.labels.namespace -eq $jobNamespace
             })
 
             foreach ($target in $jobTargets) {
@@ -205,7 +223,7 @@ foreach ($jobName in Get-PrometheusServiceJobNames) {
             }
 
             $targetPodNames = @($jobTargets | ForEach-Object { $_.labels.pod })
-            Confirm-PodsMetricCoverage -ReadyPodNames $readyPodNames -MetricPodNames $targetPodNames -MetricName "job '$jobName' active targets in namespace '$WorkloadNamespace'"
+            Confirm-PodsMetricCoverage -ReadyPodNames $readyPodNames -MetricPodNames $targetPodNames -MetricName "job '$jobName' active targets in namespace '$jobNamespace'"
         } | Out-Null
 
     # up == 1 proves collection, not just target registration: a target is
@@ -213,12 +231,14 @@ foreach ($jobName in Get-PrometheusServiceJobNames) {
     # a reader would run to confirm the same thing by hand.
     Invoke-WithRetry `
         -TimeoutSeconds $TimeoutSeconds `
-        -FailureMessage "up{job=""$jobName"",namespace=""$WorkloadNamespace""} = 1 did not cover every Ready pod within $TimeoutSeconds seconds." `
+        -FailureMessage "up{job=""$jobName"",namespace=""$jobNamespace""} = 1 did not cover every Ready pod within $TimeoutSeconds seconds." `
         -Operation {
-            $upQuery = "up{job=""$jobName"",namespace=""$WorkloadNamespace""}"
+            $upQuery = "up{job=""$jobName"",namespace=""$jobNamespace""}"
             $upPodNames = @(Invoke-PrometheusQuery $upQuery | Where-Object { $_.value[1] -eq "1" } | ForEach-Object { $_.metric.pod })
             Confirm-PodsMetricCoverage -ReadyPodNames $readyPodNames -MetricPodNames $upPodNames -MetricName "$upQuery=1"
         } | Out-Null
+
+    if ($jobName -eq 'ingestion-edge') { continue }
 
     # Application-level series, not just the scrape's own `up`: this is what
     # proves the Actuator exposition is being parsed and stored. jvm_info is

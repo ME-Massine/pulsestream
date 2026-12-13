@@ -81,7 +81,7 @@ The [ingestion overlay](../ingestion-service/README.md) applies the policy for t
 `validate-network-policies.ps1` asserts the applied policies are shaped correctly — the right pods are selected, both directions are default-denied, DNS is allowed, and each service's required allows are present. It is CNI-independent, so it is the check that means something on a non-enforcing dev cluster.
 
 ```powershell
-.\scripts\validate-network-policies.ps1
+.\scripts\validate-network-policies.ps1 -RedisCidr "<private Redis destination CIDR>"
 ```
 
 Override `-Namespace` if the workloads run elsewhere. Pass `-DevelopmentNodePort` when validating the development overlay.

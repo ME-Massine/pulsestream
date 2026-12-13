@@ -288,10 +288,10 @@ docker buildx imagetools inspect \
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set:
+5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and apply the production overlay so the credentials and Redis access remain configured. Private development clusters use the ingestion-development overlay.
 
    ```bash
-   kubectl apply -f infrastructure/kubernetes/ingestion-service/
+   kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
    kubectl apply -f infrastructure/kubernetes/telemetry-processor/
    kubectl apply -f infrastructure/kubernetes/query-service/
    kubectl rollout status deployment/ingestion-service
@@ -331,17 +331,21 @@ kubectl rollout undo deployment/query-service
 kubectl rollout status deployment/query-service
 ```
 
-**The full previous release**, from the repository:
+**The full previous release**, from the repository. Withdraw the HTTPS route before restoring ingestion. If the previous release predates production authentication or its overlay, keep the route and legacy NodePort absent, remove the ingestion HPA, scale ingestion to zero, and wait for every ingestion pod to exit. Apply only the processor and query manifests in that case. Keep writes paused until an authentication-capable ingestion release passes the [boundary checks](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#validate-the-deployment).
+
+For an authentication-capable previous release, set `SECURE_RELEASE` to its tag, retain the site's production overlay settings, and apply the pinned manifests as follows. Reopen the route only after verifying authentication on the restored replicas.
 
 ```bash
+kubectl delete ingressroute/ingestion-https --ignore-not-found
+
 # 1. The manifests as they were at the previous release
-git checkout v0.6.0 -- infrastructure/kubernetes/
+git checkout "$SECURE_RELEASE" -- infrastructure/kubernetes/
 
 # 2. Confirm they are the previous release's digests, not a mix
-pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion v0.6.0
+pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion "$SECURE_RELEASE"
 
 # 3. Apply them
-kubectl apply -f infrastructure/kubernetes/ingestion-service/
+kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
 kubectl apply -f infrastructure/kubernetes/telemetry-processor/
 kubectl apply -f infrastructure/kubernetes/query-service/
 ```

@@ -161,6 +161,12 @@ scrapeConfigs:
         action: keep
         regex: ingestion-edge-ingress-system;metrics
       - source_labels:
+          - __meta_kubernetes_namespace
+        target_label: namespace
+      - source_labels:
+          - __meta_kubernetes_pod_name
+        target_label: pod
+      - source_labels:
           - __meta_kubernetes_pod_phase
         action: drop
         regex: (Succeeded|Failed)

@@ -12,7 +12,8 @@
 [CmdletBinding()]
 param(
     [string] $Namespace = "default",
-    [switch] $DevelopmentNodePort
+    [switch] $DevelopmentNodePort,
+    [string] $RedisCidr
 )
 
 $ErrorActionPreference = "Stop"
@@ -340,6 +341,35 @@ else {
                     @($peers | Where-Object { $_.podSelector -and -not $_.namespaceSelector -and -not $_.ipBlock }).Count -eq 1) `
         -SuccessMessage "Ingestion HTTP ingress admits the same namespace and selected Traefik and monitoring workloads" `
         -FailureMessage "Ingestion HTTP ingress must be restricted to the same namespace and selected Traefik and monitoring workloads"
+
+    $redisNetwork = $RedisCidr -split '/', 2
+    $redisAddress = $null
+    $redisPrefix = 0
+    if ($redisNetwork.Count -ne 2 -or -not [Net.IPAddress]::TryParse($redisNetwork[0], [ref] $redisAddress) -or
+        -not [int]::TryParse($redisNetwork[1], [ref] $redisPrefix) -or
+        $redisPrefix -le 0 -or $redisPrefix -gt ($redisAddress.GetAddressBytes().Length * 8) -or
+        $RedisCidr -eq '192.0.2.1/32') {
+        throw "Supply the configured private Redis destination with -RedisCidr."
+    }
+    $redisRules = @($ingestion.spec.egress | Where-Object {
+        if (-not $_.ports) { return $true }
+        return @($_.ports | Where-Object {
+            if ($_.protocol -and $_.protocol -ne 'TCP') { return $false }
+            if ($null -eq $_.port) { return $true }
+            $start = $_.port -as [int]
+            if ($null -eq $start) { return $false }
+            $end = if ($null -ne $_.endPort) { [int] $_.endPort } else { $start }
+            return ($start -le 6379 -and $end -ge 6379)
+        }).Count -gt 0
+    })
+    $redisRule = $redisRules | Select-Object -First 1
+    Confirm-Condition `
+        -Condition ($redisRules.Count -eq 1 -and @($redisRule.ports).Count -eq 1 -and
+                    (Test-RuleHasPort $redisRule 6379 'TCP') -and $null -eq $redisRule.ports[0].endPort -and
+                    @($redisRule.to).Count -eq 1 -and $redisRule.to[0].ipBlock.cidr -eq $RedisCidr -and
+                    -not $redisRule.to[0].ipBlock.except) `
+        -SuccessMessage "Ingestion Redis egress is limited to TCP 6379 at '$RedisCidr'" `
+        -FailureMessage "Ingestion Redis egress must allow only TCP 6379 to the configured private CIDR '$RedisCidr'"
 }
 
 Confirm-Condition `

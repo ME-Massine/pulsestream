@@ -31,6 +31,37 @@ The HTTPS endpoint rejected unauthenticated, unauthorized, malformed, encoded an
 
 The disposable cluster used private port forwarding for HTTPS and the default kind networking. The target cluster still requires public routing, ACME issuance, and an enforcement check from a workload outside the NetworkPolicy allowlist.
 
+## PR #412 review follow-up
+
+Production releases now apply the ingestion overlay for upgrades and supported rollbacks. First cutover pauses writes and drains the old backend before any replacement serves traffic. An older release without authentication leaves ingestion paused and the route withdrawn. Production validation checks the configured Redis CIDR and verifies the Prometheus scrape job and healthy targets for each Ready gateway replica.
+
+`origin/main` includes #414. Preserve the processor and Kafka exporter scrape documentation and tests from #414 alongside the ingestion-edge job. In the NetworkPolicy README, retain #414's processor scrape allowance and the production overlay's restricted ingestion access and Redis destination. Re-run the PowerShell suites after reconciling these three files:
+
+- `infrastructure/kubernetes/monitoring/README.md`
+- `infrastructure/kubernetes/network-policies/README.md`
+- `scripts/tests/test-prometheus-scrape-config.ps1`
+
+Target-environment acceptance and joint review remain pending.
+
+To publish the review fixes from the feature worktree after reviewing the diff:
+
+```powershell
+git diff --check
+git add --all
+git commit -m "fix(ingestion): preserve production security during releases"
+git fetch origin main
+git merge origin/main
+# Resolve the listed files, then stage the resolutions.
+git add infrastructure/kubernetes/monitoring/README.md infrastructure/kubernetes/network-policies/README.md scripts/tests/test-prometheus-scrape-config.ps1
+git merge --continue
+pwsh -File scripts/tests/run-all-tests.ps1 -Scope Offline
+git push origin feature/273-secure-external-ingestion
+```
+
+PR review update:
+
+> Production upgrade and rollback instructions preserve the ingestion security overlay. First cutover closes legacy access and drains the old backend before replacing it. The validators require Redis egress to the configured private CIDR and a healthy scrape for each Ready production gateway replica. Target acceptance and joint review are still pending.
+
 ## Developer Git commands
 
 ```powershell
