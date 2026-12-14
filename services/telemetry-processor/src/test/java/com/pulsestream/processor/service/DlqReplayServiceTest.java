@@ -6,6 +6,7 @@ import java.util.Set;
 
 import com.pulsestream.processor.consumer.DeadLetterEventConsumer;
 import com.pulsestream.processor.model.DlqReplayStatus;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,14 +47,44 @@ class DlqReplayServiceTest {
     @Mock
     private DlqReplayBoundarySnapshotter boundarySnapshotter;
 
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private DlqReplaySession replaySession;
 
     private DlqReplayService service;
 
     @BeforeEach
     void setUp() {
-        replaySession = new DlqReplaySession();
+        replaySession = new DlqReplaySession(metrics);
         service = new DlqReplayService(listenerRegistryProvider, replaySession, boundarySnapshotter);
+    }
+
+    @Test
+    void emptyBoundaryCompletesOnceAndLateFailureCannotChangeItsOutcome() {
+        givenRegisteredContainer();
+        when(boundarySnapshotter.snapshot()).thenReturn(replayBoundary(0, 0));
+
+        service.start(Set.of("evt-1"));
+        replaySession.recordFailure(replaySession.currentRunId());
+        service.stop();
+
+        assertThat(runs("started")).isEqualTo(1);
+        assertThat(runs("completed")).isEqualTo(1);
+        assertThat(runs("failed")).isZero();
+        assertThat(runs("cancelled")).isZero();
+    }
+
+    @Test
+    void snapshotFailureIsCountedWithoutStartingARun() {
+        givenRegisteredContainer();
+        when(boundarySnapshotter.snapshot()).thenThrow(new IllegalStateException("unavailable"));
+
+        assertThatThrownBy(() -> service.start(Set.of("evt-1"))).hasMessage("unavailable");
+        assertThat(runs("start_failed")).isEqualTo(1);
+        assertThat(runs("started")).isZero();
+    }
+
+    private double runs(String outcome) {
+        return metrics.get("pulsestream.replay.runs").tag("outcome", outcome).counter().count();
     }
 
     @Test

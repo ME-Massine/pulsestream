@@ -280,7 +280,7 @@ if (Test-Path -LiteralPath $prometheusValuesPath -PathType Leaf) {
 Write-Host "  (label contract read from $labelSource)"
 Write-Host "  (labels: $([string]::Join(', ', $clusterLabels)))"
 
-$allowedLabels = @($clusterLabels) + $micrometerLabels
+$allowedLabels = @($clusterLabels) + $micrometerLabels + @("classification", "destination", "outcome", "consumergroup", "topic", "partition")
 
 foreach ($key in $dashboards.Keys) {
     foreach ($expression in (Get-DashboardExpression -Dashboard $dashboards[$key])) {

@@ -416,8 +416,13 @@ Write-Host "2. The services expose metrics and traces."
 # same empty result as a broken scrape configuration would, and the two have
 # nothing to do with each other.
 $scrapedServices = @(
-    @{ Name = $IngestionService; Port = $IngestionPort },
-    @{ Name = $QueryService;     Port = $QueryPort }
+    @{ Name = $IngestionService; Port = $IngestionPort; Path = "/actuator/prometheus"; Metrics = @("pulsestream_ingestion_requests_total") },
+    @{ Name = $QueryService; Port = $QueryPort; Path = "/actuator/prometheus"; Metrics = @() },
+    @{ Name = $ProcessorService; Port = 8082; Path = "/metrics"; Metrics = @(
+        "pulsestream_raw_events_consumed_total", "pulsestream_events_processed_total",
+        "pulsestream_processing_duration_seconds_bucket", "pulsestream_persistence_total",
+        "pulsestream_publications_total", "pulsestream_replay_runs_total", "pulsestream_replay_selected_records_total"
+    ) }
 )
 
 $expectedMetricFamilies = @("jvm_info", "process_uptime_seconds", "application_ready_time_seconds")
@@ -440,23 +445,19 @@ foreach ($service in $scrapedServices) {
     # without complaining.
     foreach ($pod in $pods) {
         $metrics = Invoke-ProxyText `
-            -Path "/api/v1/namespaces/$WorkloadNamespace/pods/$($pod):$($service.Port)/proxy/actuator/prometheus" `
-            -ErrorContext "Could not read /actuator/prometheus from pod '$pod'. The management endpoint must be exposed on port $($service.Port)"
+            -Path "/api/v1/namespaces/$WorkloadNamespace/pods/$($pod):$($service.Port)/proxy$($service.Path)" `
+            -ErrorContext "Could not read $($service.Path) from pod '$pod' on port $($service.Port)"
 
-        $missing = @($expectedMetricFamilies | Where-Object { $metrics -notmatch "(?m)^$_" })
+        $families = $expectedMetricFamilies + $service.Metrics
+        $missing = @($families | Where-Object { $metrics -notmatch "(?m)^$_" })
 
         Confirm-Condition `
             -Condition ($missing.Count -eq 0) `
-            -SuccessMessage "$pod exposes $($expectedMetricFamilies -join ', ')" `
+            -SuccessMessage "$pod exposes $($families -join ', ')" `
             -FailureMessage "$pod is missing metric families: $($missing -join ', ')"
     }
 }
 
-# telemetry-processor is deliberately absent from the list above: its actuator
-# surface is on a management port bound to loopback, so it is not scraped at all
-# (infrastructure/kubernetes/monitoring/README.md). It still exports traces,
-# which is what the next assertion covers, and its consumer trace in step 5 is
-# the thing that actually proves it is instrumented.
 $tracingServices = @($IngestionService, $ProcessorService)
 
 Invoke-WithRetry `

@@ -10,7 +10,7 @@ By default a Kubernetes pod accepts connections from, and initiates connections 
 
 | Environment | Enforces NetworkPolicy? |
 | :--- | :--- |
-| kind (default `kindnet`) | **No** |
+| kind v0.31.0 (default `kindnet`) | **Yes** |
 | Docker Desktop Kubernetes | **No** |
 | minikube (default) | **No** — enable with `--cni=calico` |
 | Calico, Cilium, Weave, Antrea | **Yes** |
@@ -31,7 +31,7 @@ Two rules apply throughout:
 | Service | Ingress allowed | Egress allowed |
 | :--- | :--- | :--- |
 | `ingestion-service` | 8081 from same-namespace peers, Traefik, and the Prometheus server | DNS, Kafka `:9092`, OTLP `:4318` to `otel-collector`, and private Redis `:6379` in production |
-| `telemetry-processor` | 8082 from the labelled `service-connectivity-probe` only | DNS, Kafka `:9092`, Postgres `:5432`, OTLP `:4318` to `otel-collector` |
+| `telemetry-processor` | 8082 from the labelled `service-connectivity-probe` and the `monitoring` Prometheus server pods (#272) | DNS, Kafka `:9092`, Postgres `:5432`, OTLP `:4318` to `otel-collector` |
 | `query-service` | 8083 from the **same namespace**, plus the `monitoring` Prometheus server pods (#154) | DNS, Postgres `:5432` |
 
 `query-service` has no OTLP egress because it exports no traces — it carries no `otel` configuration in `application.yml` (#157). The two OTLP holes are scoped to the `otel-collector` pods in the `observability` namespace, not to the namespace as a whole.
@@ -44,11 +44,11 @@ Everything absent from this table is blocked when the CNI enforces policy — fo
 
 **Postgres egress is scoped by port, not by a Postgres label.** Both `telemetry-processor` and `query-service` allow egress to TCP 5432 within their own namespace (`podSelector: {}`) rather than to a labelled Postgres pod, because the Postgres workload is provisioned separately and its labels are not fixed here. Tighten it to a specific `podSelector` once Postgres provisioning lands. An external or cross-namespace database requires an explicit peer change alongside the datasource URL.
 
-**The service-connectivity probe has an explicit ingress identity.** The validator merged for #146 must reach every ClusterIP from outside the services themselves, including `telemetry-processor:8082/readyz`. Its throwaway pod carries `app.kubernetes.io/name=service-connectivity-probe` and `app.kubernetes.io/part-of=pulsestream`; the telemetry policy admits only that same-namespace identity on the `http` port. Ordinary pods remain blocked, while the repository's accepted connectivity check continues to work after these policies are enforced.
+**The service-connectivity probe has an explicit ingress identity.** The validator merged for #146 must reach every ClusterIP from outside the services themselves, including `telemetry-processor:8082/readyz`. Its throwaway pod carries `app.kubernetes.io/name=service-connectivity-probe` and `app.kubernetes.io/part-of=pulsestream`; the telemetry policy admits that same-namespace identity and the designated Prometheus server on the `http` port. Ordinary pods remain blocked, while the repository's accepted connectivity check continues to work after these policies are enforced.
 
 ## Kubelet health probes
 
-Liveness/readiness probes originate from the **kubelet on the node**, a host-network source, not a pod — so a `podSelector`/`namespaceSelector` cannot match them. The telemetry rule for the labelled connectivity pod and `query-service`'s same-namespace rule therefore do not cover kubelet traffic: standard CNIs (Calico, Cilium) allow the node to reach its local pods for health checking regardless of policy, and the non-enforcing CNIs above allow everything. Probes keep working in every case tested here.
+Liveness/readiness probes originate from the **kubelet on the node**, a host-network source, not a pod — so a `podSelector`/`namespaceSelector` cannot match them. The telemetry rules for the labelled connectivity pod and Prometheus, and `query-service`'s same-namespace rule therefore do not cover kubelet traffic: standard CNIs (Calico, Cilium) allow the node to reach its local pods for health checking regardless of policy, and the non-enforcing CNIs above allow everything. Probes keep working in every case tested here.
 
 If you run a CNI that *does* police kubelet→pod traffic, probes will fail (pods flip to `NotReady`). The fix is to allow the node network on the probe port. Add a rule like this to the affected service's policy, with your cluster's node CIDR:
 

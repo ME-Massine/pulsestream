@@ -44,7 +44,7 @@ Version pairing matters on upgrade: the operator version determines which Kafka 
 
 | File | Purpose |
 | :--- | :------ |
-| `kafka-cluster.yaml` | The `Kafka` resource — cluster-wide broker config, the internal listener, and the pinned Kafka version |
+| `kafka-cluster.yaml` | The Kafka Exporter for processor lag and the `Kafka` resource — cluster-wide broker config, the internal listener, and the pinned Kafka version |
 | `kafka-node-pool.yaml` | The `KafkaNodePool` resource — how many nodes, which roles, storage, and resources |
 | `topics.yaml` | The four platform topics as `KafkaTopic` resources, reconciled by the Topic Operator |
 | `../../../scripts/validate-kafka-kubernetes.ps1` | Validates the operator-managed cluster: reconciliation, health, and internal connectivity |

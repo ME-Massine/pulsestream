@@ -44,7 +44,7 @@ class ProcessedTelemetryControllerTest {
         mvc.perform(get("/api/v1/telemetry").header("X-Tenant-Id", "tenant-b"))
                 .andExpect(status().isUnauthorized()).andExpect(content().contentType("application/problem+json"))
                 .andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.status").value(401));
+                .andExpect(jsonPath("$.status").value(401)).andExpect(jsonPath("$.instance").value("/api/v1/telemetry"));
         verifyNoInteractions(service);
     }
 
@@ -53,7 +53,7 @@ class ProcessedTelemetryControllerTest {
     void invalidQueriesReturnControlledErrors(String name, String value) throws Exception {
         mvc.perform(get("/api/v1/telemetry").principal(() -> "tenant-a").param(name, value))
                 .andExpect(status().isBadRequest()).andExpect(content().contentType("application/problem+json"))
-                .andExpect(jsonPath("$.status").value(400));
+                .andExpect(jsonPath("$.status").value(400)).andExpect(jsonPath("$.instance").value("/api/v1/telemetry"));
         verifyNoInteractions(service);
     }
 
@@ -74,7 +74,8 @@ class ProcessedTelemetryControllerTest {
         for (int i = 0; i < 2; i++) {
             mvc.perform(get("/api/v1/telemetry").principal(() -> "tenant-a"))
                     .andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.detail").value("Processed telemetry is temporarily unavailable."));
+                    .andExpect(jsonPath("$.detail").value("Processed telemetry is temporarily unavailable."))
+                    .andExpect(jsonPath("$.instance").value("/api/v1/telemetry"));
         }
     }
 }

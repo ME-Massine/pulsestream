@@ -68,7 +68,81 @@ The quota is 60 authorized attempts per producer per 60-second window, starting 
 
 ## Rotate credentials and monitor
 
-Add the replacement digest for the same producer, update the Secret, and roll the deployment. After every pod is Ready, verify both tokens, switch clients, then remove the old digest and roll again. Verify the old token returns 401 and the new token returns 202. Remove a compromised digest immediately and roll the deployment. The registry requires at least one valid credential. If the compromised credential is the last one, withdraw the route until the replacement rollout is complete. Registry changes are loaded at startup.
+### Routine rotation (no suspected compromise)
+
+Add the replacement digest for the same producer, update the Secret, and roll
+the deployment. After every pod is Ready, verify both tokens, switch clients,
+then remove the old digest and roll again. Verify the old token returns 401 and
+the new token returns 202. The registry is loaded only at startup. A rolling
+restart provides continuity, not immediate revocation.
+
+### Emergency revocation
+
+1. For a suspected compromise, start with [the write pause below](#pause-ingestion-writes).
+   Withdraw the public route and stop internal producers; do not rely on a
+   rolling restart or on the Secret update to revoke a token on live pods.
+2. Remove the compromised digest in the authoritative secret store. Update the
+   projected `ingestion-security` Secret and confirm the new registry revision is
+   available before starting replacements. Keep at least one valid credential
+   for the authorized validation producer. If that cannot be done safely, keep
+   ingestion scaled to zero until a replacement has been provisioned.
+3. Once all old pods are gone, apply the production overlay with the approved
+   image and the new registry. Keep producers paused and the route absent
+   through the rollout. Leave GitOps paused until its desired state matches the
+   secure configuration. A replacement presenting stale registry data must
+   remain isolated.
+4. Run the [reopen gates](#verify-before-reopening-writes), including a 401
+   check for the revoked token on every replacement. Resume only when they pass.
+
+### Pause ingestion writes
+
+Use this operator procedure before an emergency revocation or any production
+ingestion rollback. Confirm the cluster context and workload namespace with the
+incident or change owner. Pause reconcilers that could recreate exposure, change
+replica count, or restore a stale Secret.
+
+- Withdraw the public `ingestion-https` route and confirm the legacy
+  `ingestion-service-external` NodePort is absent.
+- Pause internal producers and close their access at the site’s internal traffic
+  gate. Cover the ClusterIP **and** any callers routed directly to pod IPs.
+  Removing the HTTPS route alone does not stop internal traffic. If internal
+  access cannot be gated separately, keep ingestion scaled to zero until a
+  controlled validation window can be established.
+- Delete the ingestion HPA, scale the Deployment to zero, and verify the workload
+  selector returns no pods and its EndpointSlices have no serving backends.
+  For example, in the confirmed namespace:
+
+  ```sh
+  kubectl -n "$WORKLOAD_NAMESPACE" delete ingressroute/ingestion-https --ignore-not-found
+  kubectl -n "$WORKLOAD_NAMESPACE" delete svc/ingestion-service-external --ignore-not-found
+  kubectl -n "$WORKLOAD_NAMESPACE" delete hpa/ingestion-service --ignore-not-found
+  kubectl -n "$WORKLOAD_NAMESPACE" scale deployment/ingestion-service --replicas=0
+  kubectl -n "$WORKLOAD_NAMESPACE" get pods -l app.kubernetes.io/name=ingestion-service
+  kubectl -n "$WORKLOAD_NAMESPACE" get endpointslice -l kubernetes.io/service-name=ingestion-service
+  ```
+
+Wait for all selected pods to terminate, including terminating pods, before
+starting replacements. If any old process still serves or a reconciler restores
+it, stop and keep both traffic paths closed.
+
+### Verify before reopening writes
+
+Check that all running ingestion pods belong to the approved replacement
+rollout, are Ready, and use the approved image and current Secret revision.
+While the public route and normal internal producers remain paused, use an
+authorized private per-pod probe (for example a loopback-only port-forward)
+with a valid-shaped telemetry request. On **every** replica, expect 401 for no
+token and for an invalid token; during emergency revocation, also expect 401
+for the revoked token. Verify a dedicated authorized canary can publish (202) via
+the controlled internal path. Keep canary and revoked credentials out of logs,
+recordings and shell history.
+
+If any check fails or any old pod remains, leave writes paused and correct the
+deployment. When all checks pass, verify the edge TLS and NetworkPolicy checks
+below, restore the HTTPS route from the production edge manifests, confirm an
+authorized HTTPS canary, and resume normal internal and external producers.
+
+### Monitor
 
 Check `Certificate/ingestion-tls` readiness and expiry, and verify on renewal that the live hostname presents the renewed certificate. Traefik watches the TLS Secret. For a controlled reissue, use `cmctl renew ingestion-tls`, wait for a new Certificate revision, and compare the publicly served certificate serial and expiry.
 

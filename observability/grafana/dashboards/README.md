@@ -10,6 +10,7 @@ are committed to the repository so dashboard changes are reviewed and reproducib
 | :-------- | :-- | :---------- |
 | `service-health.json` | `pulsestream-service-health` | JVM, uptime, and health signals across services |
 | `ingestion-metrics.json` | `pulsestream-ingestion-metrics` | Request rate, success/failure, and latency for `ingestion-service` |
+| `telemetry-pipeline.json` | `telemetry-pipeline` | Ingestion, processing, persistence, delivery, DLQ, replay, and Kafka lag |
 
 Each dashboard references the provisioned `Prometheus` datasource by its stable
 `uid` (`prometheus`), so the JSON is portable across environments without

@@ -57,7 +57,11 @@ Confirm-PrometheusScrapeConfig -Config $script:Config
 # annotation-driven discovery) that survives unless each key is disabled in the
 # values file, so an enabled default would show up here as an extra job.
 $renderedJobs = @($script:Config.scrape_configs | ForEach-Object { $_.job_name })
-$expectedJobs = @(Get-PrometheusSelfJobName) + @(Get-PrometheusServiceJobNames) + @("ingestion-edge")
+$expectedJobs = @(Get-PrometheusSelfJobName) + @(Get-PrometheusServiceJobNames) + @("ingestion-edge", "kafka-exporter")
+$duplicates = @($renderedJobs | Group-Object -CaseSensitive | Where-Object Count -GT 1 | ForEach-Object Name)
+if ($duplicates.Count -gt 0) {
+    throw "The values file enables duplicate scrape jobs: $($duplicates -join ', ')."
+}
 $edge = $script:Config.scrape_configs | Where-Object job_name -EQ "ingestion-edge"
 $discovery = @($edge.kubernetes_sd_configs)
 $edgeKeep = @($edge.relabel_configs | Where-Object action -EQ "keep")
@@ -79,14 +83,15 @@ if ($missing.Count -gt 0) {
 }
 Write-Host "[ok] the values file enables exactly the documented jobs: $($renderedJobs -join ', ')"
 
-# telemetry-processor is deliberately absent: its actuator surface is on a
-# loopback-bound management port, so a job for it would be a permanently failing
-# target. This asserts the omission is the documented one rather than an
-# oversight a later edit quietly "fixes".
-if ($renderedJobs -contains "telemetry-processor") {
-    throw "The values file scrapes telemetry-processor, whose /actuator/prometheus is not reachable from the pod network (see infrastructure/kubernetes/monitoring/README.md)."
-}
-Write-Host "[ok] telemetry-processor is not scraped while its management port stays loopback-bound"
+Assert-ValidatorRejects `
+    -Mutation { param($values) $values.scrapeConfigs.'telemetry-processor'.metrics_path = "/actuator/prometheus" } `
+    -ExpectedMessage "not '/metrics'" `
+    -Description "a processor job scraping the loopback-only Actuator endpoint was rejected"
+
+Assert-ValidatorRejects `
+    -Mutation { param($values) $values.scrapeConfigs.'kafka-exporter'.relabel_configs[0].regex = "other-exporter" } `
+    -ExpectedMessage "no keep rule on __meta_kubernetes_pod_label_strimzi_io_name" `
+    -Description "an exporter job selecting the wrong Strimzi workload was rejected"
 
 # An entry disabled in the values file renders as no job at all, which is the
 # same end state as deleting it. Both have to fail, and for the named job.

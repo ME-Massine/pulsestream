@@ -14,6 +14,8 @@ param(
     # Exact service=image-reference mappings to pull and validate. This is how
     # publish-images.yml tests the immutable digest it will later promote.
     [string[]] $ImageReference = @(),
+    # Override to validate a local database major upgrade without changing the CI baseline.
+    [string] $PostgresImage = "postgres:16",
     [int] $TimeoutSeconds = 120
 )
 
@@ -304,7 +306,7 @@ try {
             $databaseArgs = @(
                 "run", "-d", "--name", $validationDatabase, "--network", $Network,
                 "-e", "POSTGRES_DB=pulsestream", "-e", "POSTGRES_USER=pulsestream",
-                "-e", "POSTGRES_PASSWORD=$databasePassword", "postgres:16"
+                "-e", "POSTGRES_PASSWORD=$databasePassword", $PostgresImage
             )
             Invoke-Docker @databaseArgs | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Failed to start validation PostgreSQL." }

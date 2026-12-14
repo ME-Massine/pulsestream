@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -92,7 +93,8 @@ class DeadLetterReplayRedeliveryTest {
         }).when(publisher).publish(any());
 
         // Select evt-001 for replay so the consumer republishes it (replay is selective, #125).
-        DlqReplaySession replaySession = new DlqReplaySession();
+        var metrics = new SimpleMeterRegistry();
+        DlqReplaySession replaySession = new DlqReplaySession(metrics);
         replaySession.begin(
                 Set.of("evt-001"),
                 Map.of(PARTITION, new DlqReplayPartitionRange(0, 1))
@@ -114,6 +116,8 @@ class DeadLetterReplayRedeliveryTest {
         waitUntil(() -> !replaySession.isActive(), "replay session cleared after failed republish");
 
         assertThat(publishAttempts.get()).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.replay.runs").tag("outcome", "failed").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.replay.selected.records").tag("outcome", "published").counter().count()).isZero();
         assertThat(container.isRunning()).isFalse();
         assertThat(replaySession.selectedEventIds())
                 .as("a failed republish must not leave a stale selection behind")
@@ -132,6 +136,8 @@ class DeadLetterReplayRedeliveryTest {
         waitUntil(() -> committedOffset(DLQ_GROUP, PARTITION) == 1L, "offset committed after successful republish");
 
         assertThat(publishAttempts.get()).isEqualTo(2);
+        assertThat(metrics.get("pulsestream.replay.selected.records").tag("outcome", "attempted").counter().count()).isEqualTo(2);
+        assertThat(metrics.get("pulsestream.replay.selected.records").tag("outcome", "published").counter().count()).isEqualTo(1);
         assertThat(committedOffset(DLQ_GROUP, PARTITION))
                 .as("offset advances only after a successful republish")
                 .isEqualTo(1L);
@@ -152,7 +158,7 @@ class DeadLetterReplayRedeliveryTest {
             return null;
         }).when(publisher).publish(any());
 
-        DlqReplaySession replaySession = new DlqReplaySession();
+        DlqReplaySession replaySession = new DlqReplaySession(new SimpleMeterRegistry());
         replaySession.begin(
                 Set.of("evt-001"),
                 Map.of(

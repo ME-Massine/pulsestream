@@ -94,37 +94,52 @@ docker compose down -v
 | Jaeger OTLP gRPC | 4317 |
 | Jaeger OTLP HTTP | 4318 |
 
-### PostgreSQL 18 upgrade
+### PostgreSQL 19 upgrade
 
-The `postgres` service runs `postgres:18`. PostgreSQL 18 images keep `PGDATA` in a
-major-version subdirectory (`/var/lib/postgresql/18/docker`), so the Compose file mounts
-the new `postgres18_data` volume at `/var/lib/postgresql`. Data files from a different
-major version cannot be opened directly, so an existing PostgreSQL 16 environment
-(`postgres_data` volume) moves over with a dump and restore. Run these commands from this
-directory **before** pulling the PostgreSQL 18 change, while the version 16 container is
-still defined:
+The service runs `postgres:19`, with `PGDATA` at `/var/lib/postgresql/19/docker`.
+Compose mounts a new `postgres19_data` volume at `/var/lib/postgresql`. The old
+`postgres18_data` (or legacy `postgres_data` for 16) must remain intact until the
+migration and rollback window are complete. Never point version 19 at the old
+volume: a major-version image switch does not migrate data.
 
-```bash
-docker compose up -d postgres
-docker exec pulsestream-postgres pg_dumpall -U pulsestream --clean --if-exists > pulsestream-pg16.sql
+Pause ingestion, processor, query and replay writers before taking the dump;
+keep them paused through restore and validation. From this directory, with the
+old Compose revision still active, back up the database using container-side
+files (avoids Windows PowerShell text encoding changes):
+
+```powershell
+docker compose up -d --no-deps postgres
+docker exec pulsestream-postgres pg_dumpall -U pulsestream --clean --if-exists -f /tmp/pulsestream-pre19.sql
+docker cp pulsestream-postgres:/tmp/pulsestream-pre19.sql ./pulsestream-pre19.sql
 docker compose stop postgres
 ```
 
-Then, with the PostgreSQL 18 Compose file:
+Check each command's exit code before continuing. Store the dump securely outside
+the checkout; it contains application data and role password hashes. Adjust the
+username for a configured `POSTGRES_USER`. Record row counts and role grants from
+the source database before shutdown. Then use the new Compose revision:
 
-```bash
-docker compose up -d postgres
-docker exec -i pulsestream-postgres psql -U pulsestream -d postgres < pulsestream-pg16.sql
-docker exec pulsestream-postgres psql -U pulsestream -d pulsestream -c "SELECT count(*) FROM platform.processed_telemetry;"
+```powershell
+docker compose up -d --no-deps postgres
+docker cp ./pulsestream-pre19.sql pulsestream-postgres:/tmp/pulsestream-pre19.sql
+docker exec pulsestream-postgres psql -U pulsestream -d postgres -f /tmp/pulsestream-pre19.sql
+docker exec pulsestream-postgres psql -U pulsestream -d pulsestream -c "SELECT count(*) FROM platform.processed_telemetry; SELECT count(*) FROM platform.anomalies; SELECT count(*) FROM pulsestream_migrations.flyway_schema_history;"
 ```
 
-The restore reports that the current user cannot be dropped and that the `pulsestream`
-role already exists; those messages are expected because the container creates the role
-on first start. The old `postgres_data` volume is left untouched, so rolling
-back only requires checking out the version 16 Compose file. Once the restored data is
-verified, remove it with `docker volume rm pulsestream-local_postgres_data` and delete the
-dump file. A fresh environment needs no migration: start the stack and apply
-`postgres/init.sql` as described above.
+Wait for PostgreSQL health before restore. `pg_dumpall --clean` may report that
+it cannot drop the currently connected bootstrap role or database, and that the
+bootstrap role already exists. Inspect the complete restore output: only these
+bootstrap conflicts are expected; any other error blocks cutover. Compare source
+and target row counts, Flyway history, role memberships and query-role SELECT
+grants; run service readiness and a tenant-scoped query before resuming writers.
+A fresh environment needs no dump: processor startup applies the Flyway migrations;
+provision the dedicated query role as described in the query API setup.
+
+Rollback before writers resume: stop 19 and use the old Compose revision and its
+original volume. After writes resume, the old volume is stale; returning to it
+loses new writes. Plan data reconciliation before any later rollback. Never run
+`docker compose down -v` during migration. Retain the old volume and protected
+dump until the backup-retention window expires; keep the dump out of Git.
 
 ### Kafka Broker Configuration
 
@@ -340,7 +355,7 @@ Dashboard JSON is version-controlled under [`observability/grafana/dashboards`](
 
 #### Prometheus 3 and Grafana 13 upgrade
 
-The stack runs `prom/prometheus:v3.16.0` and `grafana/grafana:13.3.1`. Kubernetes
+The stack runs `prom/prometheus:v3.16.0` and `grafana/grafana:13.4.0`. Kubernetes
 keeps its separately reviewed, digest-pinned images. Both local services reuse
 their existing volumes:
 
@@ -421,7 +436,11 @@ the `Jaeger` UI at `http://localhost:16686` by searching for both the
 - `Kafka` is exposed on `localhost:9092` for local development.
 - Internal `Docker` network communication uses the `kafka:29092` listener.
 - Topics are created by the `kafka-init` one-shot container, which exits after completion.
-- `Prometheus` scrapes `ingestion-service` (`host.docker.internal:8081/actuator/prometheus`) at a 15s interval, in addition to itself. The service runs on the host, not in `Docker Compose`, so `extra_hosts` maps `host.docker.internal` to the host gateway.
+- Prometheus scrapes ingestion at `host.docker.internal:8081/actuator/prometheus`,
+  the processor at `host.docker.internal:8082/metrics`, and the Compose Kafka
+  exporter at `kafka-exporter:9308/metrics` every 15 seconds. The Java services
+  run on the host. See the [pipeline metrics guide](../../docs/architecture/pipeline-metrics.md)
+  for lag and dashboard validation.
 - `Grafana` uses the credentials defined in `.env`, persists data in the `grafana_data` volume, and provisions `Prometheus` as its default datasource.
 - `Jaeger` runs as an all-in-one container with the OTLP receiver enabled; traces are stored in memory and reset when the container restarts.
 - `Kafka topics` are managed manually or via scripts defined in the project and follow the naming convention `telemetry.events.*`.

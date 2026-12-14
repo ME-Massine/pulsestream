@@ -87,11 +87,18 @@ The HPA compares average CPU usage against the **request** (`250m`), not the lim
 
 **Memory utilization.** The JVM reserves heap and does not return it to the operating system under normal operation, so memory utilization rises and stays high regardless of load. As a scaling signal it produces scale-up events that never reverse. Memory stays a limit and an alerting concern, not a scaling trigger.
 
-**Consumer lag.** For `telemetry-processor`, consumer group lag is the correct scaling signal — it measures the actual backlog rather than a proxy for it. It is not usable yet: lag is not exported as a Prometheus metric by the services today (issue #272), and consuming an external metric from an HPA requires a custom metrics adapter or KEDA, which is out of scope here (issue #152). The processor therefore scales on CPU in the meantime, with the understanding that CPU is a weak substitute for a consumer that is often I/O-bound: a processor blocked on Postgres or Kafka accumulates lag without accumulating CPU, so the autoscaler under-reacts to exactly the backlog it exists to drain. The narrow 2-3 range limits what that costs, and the signal is expected to be replaced rather than tuned.
+**Consumer lag.** Kafka Exporter reports committed-offset backlog for the
+`telemetry-processor` group on the raw telemetry topic in both environments
+(#272). The [pipeline metric contract](pipeline-metrics.md) describes its units
+and scope. The processor currently scales on CPU. Measure a lag target with
+representative workloads under #277 before deploying a lag-based HPA.
 
 **Request rate (RPS).** Available from Actuator/Micrometer, but it is a custom metric with the same adapter dependency as lag, and it requires a calibrated per-replica capacity number that no load test has produced yet.
 
-> **Update (#152).** The adapter dependency named in both rejections is now designed and configured — see [Custom Metrics for Autoscaling](custom-metrics-autoscaling.md). Request rate is available as an optional second metric on the `ingestion-service` HPA, alongside CPU rather than instead of it, in [`ingestion-service-hpa-custom-metrics.yaml`](../../infrastructure/kubernetes/autoscaling/ingestion-service-hpa-custom-metrics.yaml); its per-replica target is still derived rather than measured, and measuring it is #277's "define representative telemetry workloads and success thresholds", not #153's. Consumer lag has an adapter rule but no HPA, because nothing exports the series yet (#272). The targets and bounds in this document are unchanged by that work.
+The [Prometheus adapter configuration](custom-metrics-autoscaling.md)
+defines the external lag rule and the HTTP request-rate rule. The optional
+ingestion HPA uses HTTP request rate alongside CPU. Its per-replica request-rate
+target remains provisional until the workload measurements in #277.
 
 ---
 
@@ -100,7 +107,7 @@ The HPA compares average CPU usage against the **request** (`250m`), not the lim
 | Service | Metric | Target | Min | Max | Ceiling rationale |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ingestion-service` | CPU utilization vs. request | 70% (≈`175m`) | 2 | 6 | Node capacity, and downstream processing capped at 3 partitions |
-| `telemetry-processor` | CPU utilization vs. request (consumer lag once #152/#272 land) | 70% (≈`175m`) | 2 | 3 | Hard partition ceiling: 3 partitions ÷ concurrency 1 |
+| `telemetry-processor` | CPU utilization vs. request | 70% (≈`175m`) | 2 | 3 | Hard partition ceiling: 3 partitions ÷ concurrency 1 |
 | `query-service` | CPU utilization vs. request | 70% (≈`175m`) | 2 | 4 | Placeholder. **Not autoscaled until the read API exists (#266)** |
 
 ### Why these bounds
@@ -165,7 +172,7 @@ CPU-based autoscaling is not free of dependencies. Before any HPA is applied:
 | #152 | Custom metrics for advanced autoscaling | Delivers the adapter path both rejected metrics depend on. See [Custom Metrics for Autoscaling](custom-metrics-autoscaling.md) |
 | #153 | Validate autoscaling behavior end-to-end | Proves the shipped rows behave as configured under load. It does not calibrate the target values themselves. See [Autoscaling Validation](autoscaling-validation.md) |
 | #269 | Deterministic anomaly detection under scaling | Implemented with device keys and bounded durable state; coordinated rollout and live validation remain pending |
-| #272 | Processing and consumer-lag metrics | Prerequisite for #152 |
+| #272 | Processing and consumer-lag metrics | Supplies the Kafka lag signal |
 | #277 | Validate load, failure recovery, and data durability | Owns the sustained load profile that turns the 70% CPU target and the per-replica request-rate capacity from conventions into measured values |
 
 ---

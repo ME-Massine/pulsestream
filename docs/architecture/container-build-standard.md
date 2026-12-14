@@ -17,14 +17,14 @@ Each service uses a two-stage build:
 ```dockerfile
 FROM eclipse-temurin:25-jdk AS builder
 
-ADD --checksum=sha256:9c1ef9174ef250a5009ed0dec97cbe8699acf7479add4e62bf7b0ea791c0adb5 \
-    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.1/apache-maven-3.10.1-bin.zip /tmp/apache-maven.zip
+ADD --checksum=sha256:2de8fb0ea3128cf57d070602a2aa05821647943e1e09bd36f29eb1f7b2bd935d \
+    https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.zip /tmp/apache-maven.zip
 RUN mkdir -p /opt/maven \
     && cd /opt/maven \
     && jar -xf /tmp/apache-maven.zip \
-    && chmod +x apache-maven-3.10.1/bin/mvn \
+    && chmod +x apache-maven-3.10.3/bin/mvn \
     && rm /tmp/apache-maven.zip
-ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.1
+ENV MAVEN_HOME=/opt/maven/apache-maven-3.10.3
 ENV PATH="${MAVEN_HOME}/bin:${PATH}"
 
 WORKDIR /app
@@ -38,13 +38,14 @@ RUN mvn clean package -DskipTests
 RUN java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
 ```
 
-* The builder installs Maven 3.10.1 from the same SHA-256-pinned ZIP as the
+* The builder installs Maven 3.10.3 from the same SHA-256-pinned ZIP as the
   service wrappers, using the JDK's `jar` tool. Builds require Docker BuildKit
   with support for [`ADD --checksum`](https://docs.docker.com/reference/dockerfile/#add---checksum).
   A checksum mismatch stops the build. No Maven image tag for Java 26 is used.
 * Update the Maven URL, version, and checksum in all three Dockerfiles and
-  wrapper properties together. The `maven:3.10.1-eclipse-temurin-25` tag was
-  unavailable when this toolchain update was prepared.
+  wrapper properties together. The bootstrap was adopted while the
+  `maven:3.10.1-eclipse-temurin-25` tag was unavailable, and is retained so that
+  wrappers and builders share one verified distribution.
 * Dependencies are resolved (`dependency:go-offline`) before the source is copied,
   so Docker caches the dependency layer and only rebuilds when `pom.xml` changes.
 * The Spring Boot jar is unpacked with the `tools` jar mode (`layertools` was
@@ -82,7 +83,7 @@ ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.la
 
 | Concern            | Standard                                                                                   |
 | ------------------ | ------------------------------------------------------------------------------------------ |
-| Base (build) image | `eclipse-temurin:25-jdk` with checksum-pinned Maven 3.10.1                                  |
+| Base (build) image | `eclipse-temurin:25-jdk` with checksum-pinned Maven 3.10.3                                  |
 | Base (runtime) image | `eclipse-temurin:25-jre-jammy` (JRE only, smaller runtime)                                |
 | Build strategy     | Multi-stage; Spring Boot layered jar extracted with the `tools` jar mode                    |
 | Non-root execution | Dedicated `spring` user/group; `/app` owned by `spring`; `USER spring:spring`              |
