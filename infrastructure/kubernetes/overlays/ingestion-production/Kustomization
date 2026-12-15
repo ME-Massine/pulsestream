@@ -16,6 +16,8 @@ patches:
           spec:
             containers:
               - name: ingestion-service
+                # Use the reviewed authentication-capable release digest in the deployment checkout.
+                image: deployment-required.invalid/ingestion-service:authentication-capable-digest-required
                 env:
                   - name: PULSESTREAM_INGESTION_SECURITY_ENABLED
                     value: "true"

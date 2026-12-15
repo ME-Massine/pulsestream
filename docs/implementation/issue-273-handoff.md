@@ -35,42 +35,26 @@ The disposable cluster used private port forwarding for HTTPS and the default ki
 
 Production releases now apply the ingestion overlay for upgrades and supported rollbacks. First cutover pauses writes and drains the old backend before any replacement serves traffic. An older release without authentication leaves ingestion paused and the route withdrawn. Production validation checks the configured Redis CIDR and verifies the Prometheus scrape job and healthy targets for each Ready gateway replica.
 
-`origin/main` includes #414. Preserve the processor and Kafka exporter scrape documentation and tests from #414 alongside the ingestion-edge job. In the NetworkPolicy README, retain #414's processor scrape allowance and the production overlay's restricted ingestion access and Redis destination. Re-run the PowerShell suites after reconciling these three files:
+The production overlay requires an explicit reviewed ingestion digest in the deployment checkout. Its checked-in image points to a reserved registry. The shared cutover procedure checks for the Traefik CRD before deleting the route. A missing CRD allows the cutover to continue, and a failed lookup stops the procedure.
 
-- `infrastructure/kubernetes/monitoring/README.md`
-- `infrastructure/kubernetes/network-policies/README.md`
-- `scripts/tests/test-prometheus-scrape-config.ps1`
+The follow-up passed 19 offline tests on each PowerShell edition and strict schema validation for all five rendered production resources. Mocked cutover checks passed with Traefik installed, with the CRD absent, on a fresh install, and with a denied CRD lookup or missing workload namespace.
 
-Target-environment acceptance and joint review remain pending.
+The required Repository sanity check on the prior PR head failed during artifact download. Hosted CI on the follow-up, target-environment acceptance, and joint review remain pending. [Failed Repository sanity job](https://github.com/ME-Massine/pulsestream/actions/runs/49339728981/job/151831318151)
 
-To publish the review fixes from the feature worktree after reviewing the diff:
+## Developer Git commands
 
 ```powershell
+git status --short --branch
 git diff --check
-git add --all
-git commit -m "fix(ingestion): preserve production security during releases"
-git fetch origin main
-git merge origin/main
-# Resolve the listed files, then stage the resolutions.
-git add infrastructure/kubernetes/monitoring/README.md infrastructure/kubernetes/network-policies/README.md scripts/tests/test-prometheus-scrape-config.ps1
-git merge --continue
-pwsh -File scripts/tests/run-all-tests.ps1 -Scope Offline
+git add docs/architecture/release-and-promotion.md docs/implementation/issue-273-handoff.md infrastructure/kubernetes/overlays/ingestion-production/Kustomization infrastructure/kubernetes/overlays/ingestion-production/README.md scripts/tests/test-ingestion-production-overlay.ps1
+git diff --cached --stat
+git commit -m "fix(ingestion): fail closed before production cutover"
 git push origin feature/273-secure-external-ingestion
 ```
 
 PR review update:
 
-> Production upgrade and rollback instructions preserve the ingestion security overlay. First cutover closes legacy access and drains the old backend before replacing it. The validators require Redis egress to the configured private CIDR and a healthy scrape for each Ready production gateway replica. Target acceptance and joint review are still pending.
-
-## Developer Git commands
-
-```powershell
-git status --short
-git diff --check
-git add --all
-git diff --cached --stat
-git commit -m "feat(ingestion): secure external telemetry ingestion"
-```
+> The production overlay cannot pull an image until the deployment checkout supplies the reviewed authentication-capable digest. First cutover closes the legacy NodePort and checks for the Traefik CRD before withdrawing the route. Hosted CI, target acceptance, and joint review remain pending.
 
 ## Draft PR body
 

@@ -288,7 +288,7 @@ docker buildx imagetools inspect \
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and apply the production overlay so the credentials and Redis access remain configured. Private development clusters use the ingestion-development overlay.
+5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and [pin the production image](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#pin-the-production-image) to the reviewed release digest before applying the overlay. This preserves the credential configuration and Redis access. Private development clusters use the ingestion-development overlay.
 
    ```bash
    kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
@@ -350,7 +350,7 @@ to the reviewed tag and restore the checked manifests:
 git checkout "$SECURE_RELEASE" -- infrastructure/kubernetes/
 pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion "$SECURE_RELEASE"
 
-# Retain the site's approved production overlay settings before applying.
+# Retain the site settings and pin the production overlay to the reviewed rollback digest.
 kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
 kubectl apply -f infrastructure/kubernetes/telemetry-processor/
 kubectl apply -f infrastructure/kubernetes/query-service/

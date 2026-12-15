@@ -2,6 +2,12 @@
 
 Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HTTPS route to the ingestion ClusterIP. The backend hop uses HTTP inside the trusted cluster network. A NetworkPolicy-enforcing CNI is required. The production NetworkPolicy admits Traefik, same-namespace callers, and the Prometheus server. The ingestion service authenticates every POST even when reached directly on the ClusterIP.
 
+## Pin the production image
+
+In the deployment checkout, replace the `image:` value in [the production overlay](Kustomization) with the reviewed ingestion image pinned by digest, such as `ghcr.io/me-massine/pulsestream/ingestion-service@sha256:<digest>`. Use the ingestion digest from the intended authentication-capable release's `images.lock.json`. Update this override for each upgrade or rollback and inspect the image in the rendered Deployment with `kubectl kustomize infrastructure/kubernetes/overlays/ingestion-production` before applying it.
+
+The committed override uses a reserved `.invalid` registry. Until a reviewed digest is supplied, Kubernetes cannot pull an ingestion image from this overlay.
+
 ## Configure and stage
 
 1. Provision a DNS hostname, a port-443 LoadBalancer that supports `allocateLoadBalancerNodePorts: false`, and cert-manager v1.21.3 with an ACME DNS-01 ClusterIssuer named `ingestion-acme-dns01`. Use a Kubernetes release covered by the [cert-manager support matrix](https://cert-manager.io/docs/releases/). Manage DNS-provider credentials through the platform secret store. DNS-01 allows issuance without an HTTP listener. Use a separate staging ClusterIssuer during preflight, then restore the manifest's production issuer reference before opening the route.
@@ -17,17 +23,7 @@ Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HT
    }
    ```
 
-5. For the first secure cutover, schedule an ingestion write outage and pause any reconciler that could restore the old Deployment, HPA, or exposure. In the ingestion namespace, close external exposure, remove the autoscaler, scale the old workload down, and wait for every old pod to exit before replacing it. Skip the scale-down and wait on a fresh install with no ingestion Deployment.
-
-   ```sh
-   kubectl delete ingressroute/ingestion-https --ignore-not-found
-   kubectl delete svc ingestion-service-external --ignore-not-found
-   kubectl delete hpa ingestion-service --ignore-not-found
-   kubectl scale deployment/ingestion-service --replicas=0
-   kubectl wait --for=delete pod -l app.kubernetes.io/name=ingestion-service --timeout=5m
-   ```
-
-   If there are already zero pods, confirm this with the selector and omit the wait. Stop the cutover if any old backend remains. Apply the production overlay with a reviewed authentication-capable image digest. The overlay restores the HPA. Verify each Ready replica rejects an unauthenticated POST with `401` and verify an authenticated write through the ClusterIP before enabling the route.
+5. For the first secure cutover, schedule an ingestion write outage and follow [Pause ingestion writes](#pause-ingestion-writes). The procedure also covers clusters where Traefik has yet to be installed. After every old backend has exited, apply the production overlay with the [pinned image](#pin-the-production-image). The overlay restores the HPA. Run the [reopen gates](#verify-before-reopening-writes) before enabling the route.
 
    ```sh
    helm upgrade --install ingestion-edge traefik --repo https://traefik.github.io/charts \
@@ -96,8 +92,8 @@ restart provides continuity, not immediate revocation.
 
 ### Pause ingestion writes
 
-Use this operator procedure before an emergency revocation or any production
-ingestion rollback. Confirm the cluster context and workload namespace with the
+Use this operator procedure for the first secure cutover, an emergency
+revocation, or a production ingestion rollback. Confirm the cluster context and workload namespace with the
 incident or change owner. Pause reconcilers that could recreate exposure, change
 replica count, or restore a stale Secret.
 
@@ -110,15 +106,33 @@ replica count, or restore a stale Secret.
   controlled validation window can be established.
 - Delete the ingestion HPA, scale the Deployment to zero, and verify the workload
   selector returns no pods and its EndpointSlices have no serving backends.
-  For example, in the confirmed namespace:
+  Run the following in the confirmed namespace. The operator needs permission
+  to get the `ingressroutes.traefik.io` CRD to distinguish a missing
+  CRD from a failed lookup. Continue only after the block succeeds.
 
   ```sh
-  kubectl -n "$WORKLOAD_NAMESPACE" delete ingressroute/ingestion-https --ignore-not-found
-  kubectl -n "$WORKLOAD_NAMESPACE" delete svc/ingestion-service-external --ignore-not-found
-  kubectl -n "$WORKLOAD_NAMESPACE" delete hpa/ingestion-service --ignore-not-found
-  kubectl -n "$WORKLOAD_NAMESPACE" scale deployment/ingestion-service --replicas=0
-  kubectl -n "$WORKLOAD_NAMESPACE" get pods -l app.kubernetes.io/name=ingestion-service
-  kubectl -n "$WORKLOAD_NAMESPACE" get endpointslice -l kubernetes.io/service-name=ingestion-service
+  (
+    set -e
+    : "${WORKLOAD_NAMESPACE:?Set the confirmed ingestion namespace}"
+    kubectl -n "$WORKLOAD_NAMESPACE" delete svc/ingestion-service-external --ignore-not-found
+    route_crd=$(kubectl get crd ingressroutes.traefik.io --ignore-not-found -o name)
+    if [ -n "$route_crd" ]; then
+      kubectl -n "$WORKLOAD_NAMESPACE" delete ingressroutes.traefik.io/ingestion-https --ignore-not-found
+    fi
+
+    kubectl -n "$WORKLOAD_NAMESPACE" delete hpa/ingestion-service --ignore-not-found
+    ingestion_deployment=$(kubectl -n "$WORKLOAD_NAMESPACE" get deployment/ingestion-service --ignore-not-found -o name)
+    if [ -n "$ingestion_deployment" ]; then
+      kubectl -n "$WORKLOAD_NAMESPACE" scale deployment/ingestion-service --replicas=0
+    fi
+
+    ingestion_pods=$(kubectl -n "$WORKLOAD_NAMESPACE" get pods -l app.kubernetes.io/name=ingestion-service -o name)
+    if [ -n "$ingestion_pods" ]; then
+      kubectl -n "$WORKLOAD_NAMESPACE" wait --for=delete pod -l app.kubernetes.io/name=ingestion-service --timeout=5m
+    fi
+    kubectl -n "$WORKLOAD_NAMESPACE" get pods -l app.kubernetes.io/name=ingestion-service
+    kubectl -n "$WORKLOAD_NAMESPACE" get endpointslice -l kubernetes.io/service-name=ingestion-service
+  )
   ```
 
 Wait for all selected pods to terminate, including terminating pods, before
