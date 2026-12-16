@@ -32,6 +32,9 @@ service:
 accessLog:
   enabled: true
   format: json
+  filters:
+    # Ingestion's bounded audit logs and rejection counters cover 401 responses.
+    statusCodes: "100-400,402-599"
   fields:
     defaultMode: drop
     names:

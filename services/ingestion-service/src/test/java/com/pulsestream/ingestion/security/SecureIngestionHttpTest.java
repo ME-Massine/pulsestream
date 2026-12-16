@@ -15,6 +15,8 @@ import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -154,6 +156,42 @@ class SecureIngestionHttpTest {
             assertThat(response.body()).doesNotContain("confidential-backend-details");
         }
         verifyNoInteractions(publisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text/plain", "application/json;q=0, */*;q=1"})
+    void preservesRejectionStatusesAndHeadersWhenJsonIsUnacceptable(String accept) throws Exception {
+        when(redis.execute(any(RedisScript.class), anyList(), eq("60"), eq("60000")))
+                .thenReturn(1401L)
+                .thenThrow(new DataAccessResourceFailureException("quota unavailable"));
+
+        assertBodylessRejection(postWithAccept(BODY.replace("factory-01", "factory-02"), accept), 403);
+        var limited = postWithAccept(BODY, accept);
+        assertBodylessRejection(limited, 429);
+        assertThat(limited.headers().firstValue("Retry-After")).contains("2");
+        assertBodylessRejection(postWithAccept(BODY, accept), 503);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void returnsJsonWhenAnAcceptableMediaRangeIncludesJson() throws Exception {
+        var response = postWithAccept(BODY.replace("factory-01", "factory-02"),
+                "text/plain, application/*;q=0.5");
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(response.headers().firstValue("Content-Type")).contains("application/json");
+        assertThat(response.body()).contains("\"status\":403");
+        verifyNoInteractions(redis, publisher);
+    }
+
+    private HttpResponse<String> postWithAccept(String body, String accept) throws Exception {
+        return send(request().header("Accept", accept).header("Authorization", "Bearer " + FIRST)
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    private void assertBodylessRejection(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(response.body()).isEmpty();
     }
 
     private HttpResponse<String> post(String body, String token) throws Exception {

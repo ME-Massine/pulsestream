@@ -2,14 +2,18 @@ package com.pulsestream.ingestion.exception;
 
 import com.pulsestream.ingestion.security.IngestionRejection;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.CacheControl;
-import org.springframework.http.HttpHeaders;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -81,7 +85,7 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(IngestionRejection.class)
-    public ResponseEntity<ErrorResponse> handleIngestionRejection(IngestionRejection ex) {
+    public ResponseEntity<ErrorResponse> handleIngestionRejection(IngestionRejection ex, HttpServletRequest request) {
         HttpStatus status = ex.status();
         var response = ResponseEntity.status(status).cacheControl(CacheControl.noStore());
         if (status == HttpStatus.TOO_MANY_REQUESTS) {
@@ -89,8 +93,32 @@ public class GlobalExceptionHandler {
         } else if (status == HttpStatus.UNAUTHORIZED) {
             response.header(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         }
-        return response.body(new ErrorResponse(Instant.now(), status.value(), status.getReasonPhrase(),
-                status.getReasonPhrase(), "/api/v1/events", List.of()));
+        if (!acceptsJson(request)) {
+            return response.build();
+        }
+        return response.contentType(MediaType.APPLICATION_JSON)
+                .body(new ErrorResponse(Instant.now(), status.value(), status.getReasonPhrase(),
+                        status.getReasonPhrase(), request.getRequestURI(), List.of()));
+    }
+
+    private static boolean acceptsJson(HttpServletRequest request) {
+        try {
+            var accepted = MediaType.parseMediaTypes(Collections.list(request.getHeaders(HttpHeaders.ACCEPT)));
+            if (accepted.isEmpty()) {
+                return true;
+            }
+
+            // A specific exclusion overrides any broader wildcard that accepts JSON.
+            return accepted.stream()
+                    .filter(range -> range.includes(MediaType.APPLICATION_JSON))
+                    .min(Comparator.comparing(MediaType::isWildcardType)
+                            .thenComparing(MediaType::isWildcardSubtype)
+                            .thenComparing(Comparator.comparingDouble(MediaType::getQualityValue).reversed()))
+                    .map(range -> range.getQualityValue() > 0)
+                    .orElse(false);
+        } catch (InvalidMediaTypeException ex) {
+            return false;
+        }
     }
 
     /**

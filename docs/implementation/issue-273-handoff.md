@@ -39,22 +39,30 @@ The production overlay requires an explicit reviewed ingestion digest in the dep
 
 The follow-up passed 19 offline tests on each PowerShell edition and strict schema validation for all five rendered production resources. Mocked cutover checks passed with Traefik installed, with the CRD absent, on a fresh install, and with a denied CRD lookup or missing workload namespace.
 
-The required Repository sanity check on the prior PR head failed during artifact download. Hosted CI on the follow-up, target-environment acceptance, and joint review remain pending. [Failed Repository sanity job](https://github.com/ME-Massine/pulsestream/actions/runs/49339728981/job/151831318151)
+Production cutover, upgrades, and rollbacks scope workload and edge commands to the confirmed namespace. The reopening procedure checks certificate readiness and backend isolation before applying the route. Producers resume after the hostname serves the expected trusted certificate and an HTTPS canary returns 202.
+
+Producer authorization and quota rejections preserve their status and headers for clients that decline JSON. Each ingestion replica counts every rejection and logs at most one per reason per minute. The dedicated Traefik gateway counts 401 responses in its router metrics and omits their per-request access logs.
+
+Ingestion Maven `verify` passed all 40 tests and the coverage gates. New HTTP tests cover 403, 429, and 503 without a JSON response body and preserve `Retry-After` for 429. The audit test confirms two log entries for 1,001 counted invalid-credential rejections across two intervals. The PowerShell 7 offline suite passed all 19 tests. Mocked runbook execution confirmed the non-default namespace and live TLS check ordering. A local Traefik 3.8.0 run counted all 20 HTTP 401 responses, omitted their access logs, and logged the HTTP 413 control request.
+
+The preceding PR head failed the telemetry-processor CodeQL job during Maven download. Hosted CI on the follow-up, target-environment acceptance, and joint review remain pending. [Failed CodeQL job](https://github.com/ME-Massine/pulsestream/actions/runs/49626617761/job/152836067432)
 
 ## Developer Git commands
 
 ```powershell
 git status --short --branch
 git diff --check
-git add docs/architecture/release-and-promotion.md docs/implementation/issue-273-handoff.md infrastructure/kubernetes/overlays/ingestion-production/Kustomization infrastructure/kubernetes/overlays/ingestion-production/README.md scripts/tests/test-ingestion-production-overlay.ps1
+git add docs/architecture/release-and-promotion.md docs/implementation/issue-273-handoff.md infrastructure/kubernetes/overlays/ingestion-production/README.md infrastructure/kubernetes/overlays/ingestion-production/traefik-values.yaml
+git add services/ingestion-service/src/main/java/com/pulsestream/ingestion/exception/GlobalExceptionHandler.java services/ingestion-service/src/main/java/com/pulsestream/ingestion/security/IngestionRejection.java services/ingestion-service/src/main/java/com/pulsestream/ingestion/security/IngestionSecurityAudit.java
+git add services/ingestion-service/src/test/java/com/pulsestream/ingestion/security/IngestionSecurityAuditTest.java services/ingestion-service/src/test/java/com/pulsestream/ingestion/security/SecureIngestionHttpTest.java
 git diff --cached --stat
-git commit -m "fix(ingestion): fail closed before production cutover"
+git commit -m "fix(ingestion): harden production cutover and rejection handling"
 git push origin feature/273-secure-external-ingestion
 ```
 
 PR review update:
 
-> The production overlay cannot pull an image until the deployment checkout supplies the reviewed authentication-capable digest. First cutover closes the legacy NodePort and checks for the Traefik CRD before withdrawing the route. Hosted CI, target acceptance, and joint review remain pending.
+> The production runbook uses the confirmed workload namespace throughout. Producers stay paused until Traefik serves the expected certificate and an HTTPS canary succeeds. Producer authorization and quota rejections retain their status and headers when clients decline JSON. Application counters remain exact, audit logs are bounded per reason, and the dedicated gateway records 401s in metrics. Hosted CI, target acceptance, and joint review remain pending.
 
 ## Draft PR body
 

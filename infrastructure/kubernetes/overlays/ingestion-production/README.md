@@ -10,6 +10,8 @@ The committed override uses a reserved `.invalid` registry. Until a reviewed dig
 
 ## Configure and stage
 
+Set `WORKLOAD_NAMESPACE` in the deployment shell to the confirmed namespace for ingestion. Use this same value for the workload, certificate, route, and recovery commands.
+
 1. Provision a DNS hostname, a port-443 LoadBalancer that supports `allocateLoadBalancerNodePorts: false`, and cert-manager v1.21.3 with an ACME DNS-01 ClusterIssuer named `ingestion-acme-dns01`. Use a Kubernetes release covered by the [cert-manager support matrix](https://cert-manager.io/docs/releases/). Manage DNS-provider credentials through the platform secret store. DNS-01 allows issuance without an HTTP listener. Use a separate staging ClusterIssuer during preflight, then restore the manifest's production issuer reference before opening the route.
 2. In a deployment checkout, replace `ingest.example.invalid` in [the certificate](edge/certificate.yaml) and [the route](edge/route.yaml). If ingestion is outside the default namespace, set the Traefik CRD provider's watched namespace in [the chart values](traefik-values.yaml). Deploy the release in `ingress-system` as `ingestion-edge` so the NetworkPolicy and Prometheus selectors match.
 3. Provision a private Redis TLS primary or primary endpoint on port 6379, with authentication, a certificate trusted by the ingestion JVM, and capacity for all active producers. Use a no-eviction policy for quota keys. Match the Redis endpoint's effective destination CIDR in the production overlay. Use a Redis credential restricted to the quota key prefix `pulsestream:ingestion:quota:*` and allow script execution and the commands used by the quota script. Configure a trusted JVM CA bundle for private issuers.
@@ -23,25 +25,20 @@ The committed override uses a reserved `.invalid` registry. Until a reviewed dig
    }
    ```
 
-5. For the first secure cutover, schedule an ingestion write outage and follow [Pause ingestion writes](#pause-ingestion-writes). The procedure also covers clusters where Traefik has yet to be installed. After every old backend has exited, apply the production overlay with the [pinned image](#pin-the-production-image). The overlay restores the HPA. Run the [reopen gates](#verify-before-reopening-writes) before enabling the route.
+5. For the first secure cutover, schedule an ingestion write outage and follow [Pause ingestion writes](#pause-ingestion-writes). The procedure also covers clusters where Traefik has yet to be installed. After every old backend has exited, apply the production overlay with the [pinned image](#pin-the-production-image). The overlay restores the HPA. Keep normal producers paused.
 
    ```sh
+   : "${WORKLOAD_NAMESPACE:?Set the confirmed ingestion namespace}"
    helm upgrade --install ingestion-edge traefik --repo https://traefik.github.io/charts \
      --version 43.0.0 --namespace ingress-system --create-namespace \
      -f infrastructure/kubernetes/overlays/ingestion-production/traefik-values.yaml
-   kubectl apply -k infrastructure/kubernetes/overlays/ingestion-production
-   kubectl rollout status deployment/ingestion-service
-   kubectl apply -f infrastructure/kubernetes/overlays/ingestion-production/edge/certificate.yaml
-   kubectl wait certificate/ingestion-tls --for=condition=Ready --timeout=5m
+   kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
+   kubectl -n "$WORKLOAD_NAMESPACE" rollout status deployment/ingestion-service
+   kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/overlays/ingestion-production/edge/certificate.yaml
+   kubectl -n "$WORKLOAD_NAMESPACE" wait certificate/ingestion-tls --for=condition=Ready --timeout=5m
    ```
 
-6. Point DNS to the Traefik LoadBalancer. Obtain the public-trust certificate using the production issuer, wait for it to be Ready, then apply the TLS option and body middleware followed by the route.
-
-   ```sh
-   edge=infrastructure/kubernetes/overlays/ingestion-production/edge
-   kubectl apply -f "$edge/tls-option.yaml" -f "$edge/body-limit.yaml"
-   kubectl apply -f "$edge/route.yaml"
-   ```
+6. Point DNS to the Traefik LoadBalancer and obtain the public-trust certificate using the production issuer. Follow [Verify before reopening writes](#verify-before-reopening-writes) to restore the route and validate live HTTPS before resuming normal producers.
 
    Use the production overlay for every secure ingestion upgrade or rollback. Keep the site hostname, Redis CIDR, and Secret configuration in the deployment checkout. If the rollback image predates authentication, withdraw the route and keep ingestion scaled to zero while rolling back other services. Restore ingestion with an authentication-capable release and run the boundary checks before reopening the route.
 
@@ -59,6 +56,8 @@ Set the client base URL to `https://<ingestion-host>` and keep certificate verif
 | 415 | Unsupported content encoding or media type. |
 | 429 | Producer quota exhausted. Wait at least the number of seconds in `Retry-After`. |
 | 503 | Quota decision or Kafka publishing is unavailable. Retry with backoff. |
+
+Clients that decline JSON receive the same status and headers with an empty body for producer authorization and quota rejections.
 
 The quota is 60 authorized attempts per producer per 60-second window, starting at the first authorized request. Both replicas and overlapping credentials share it. An attempt uses quota before publishing, so a failed Kafka publish may count. A Kafka failure can follow an ambiguous broker acknowledgment and can invoke the existing DLQ path. Security, validation, and quota rejections happen before any Kafka send.
 
@@ -151,16 +150,32 @@ for the revoked token. Verify a dedicated authorized canary can publish (202) vi
 the controlled internal path. Keep canary and revoked credentials out of logs,
 recordings and shell history.
 
-If any check fails or any old pod remains, leave writes paused and correct the
-deployment. When all checks pass, verify the edge TLS and NetworkPolicy checks
-below, restore the HTTPS route from the production edge manifests, confirm an
-authorized HTTPS canary, and resume normal internal and external producers.
+Before applying the route, confirm `Certificate/ingestion-tls` is Ready and
+verify the backend NetworkPolicy checks below. If a check fails or an old
+pod remains, keep writes paused and correct the deployment.
+
+With normal producers still paused, apply the TLS option and body middleware,
+then restore the route in the ingestion namespace.
+
+```sh
+: "${WORKLOAD_NAMESPACE:?Set the confirmed ingestion namespace}"
+edge=infrastructure/kubernetes/overlays/ingestion-production/edge
+kubectl -n "$WORKLOAD_NAMESPACE" apply -f "$edge/tls-option.yaml" -f "$edge/body-limit.yaml"
+kubectl -n "$WORKLOAD_NAMESPACE" apply -f "$edge/route.yaml"
+```
+
+Connect to the public ingestion hostname with TLS verification enabled. Confirm
+Traefik serves the expected leaf certificate from `Secret/ingestion-tls` and
+that hostname and chain validation succeed. Send an authorized HTTPS canary
+and verify it returns `202`. Resume normal internal and external producers
+only after both checks pass. If either fails, withdraw the route again and keep
+producers paused.
 
 ### Monitor
 
-Check `Certificate/ingestion-tls` readiness and expiry, and verify on renewal that the live hostname presents the renewed certificate. Traefik watches the TLS Secret. For a controlled reissue, use `cmctl renew ingestion-tls`, wait for a new Certificate revision, and compare the publicly served certificate serial and expiry.
+Check `Certificate/ingestion-tls` readiness and expiry, and verify on renewal that the live hostname presents the renewed certificate. Traefik watches the TLS Secret. For a controlled reissue, use `cmctl -n "$WORKLOAD_NAMESPACE" renew ingestion-tls`, wait for a new Certificate revision, and compare the publicly served certificate serial and expiry.
 
-In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`. Use Traefik's router request counter grouped by `code` for edge responses, including 413s. The ingestion audit logs include reason, status and a trace ID when available. Traefik JSON access logs include status and router but omit request headers and paths.
+In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`. Use Traefik's router request counter grouped by `code` for edge responses, including 413s. The ingestion service counts every rejection and emits at most one audit log per rejection reason per minute per replica. Each emitted log includes the reason, status, and a trace ID when available. The dedicated Traefik gateway omits `401` access log entries. Monitor those responses in the gateway's router counters and the application's rejection counters and sampled audit logs. Traefik JSON access logs include status and router while omitting request headers and paths.
 
 ## Validate the deployment
 

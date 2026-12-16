@@ -34,6 +34,10 @@ public final class IngestionRejection extends RuntimeException {
         this.retryAfterSeconds = retryAfterSeconds;
     }
 
+    Reason reason() {
+        return reason;
+    }
+
     public HttpStatus status() {
         return reason.status;
     }
