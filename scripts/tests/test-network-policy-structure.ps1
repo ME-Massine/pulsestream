@@ -14,7 +14,19 @@ $validator = Join-Path $PSScriptRoot "../validate-network-policies.ps1"
 $global:PulseStreamPolicyJson = @{}
 
 foreach ($name in @("ingestion-service", "telemetry-processor", "query-service")) {
-    $manifest = Join-Path $policyDirectory "$name.yaml"
+    $manifest = if ($name -eq "ingestion-service") {
+        $overlay = Join-Path $PSScriptRoot "../../infrastructure/kubernetes/overlays/ingestion-production"
+        $rendered = kubectl kustomize $overlay
+        if ($LASTEXITCODE -ne 0) { throw "Could not render the production ingestion overlay" }
+        $policyDoc = @(($rendered -join "`n") -split '(?m)^---\s*$' | Where-Object { $_ -match '(?m)^kind: NetworkPolicy$' })
+        if ($policyDoc.Count -ne 1) { throw "Expected one production ingestion NetworkPolicy" }
+        $policy = ConvertFrom-KubernetesYaml -Text ($policyDoc[0].Replace('192.0.2.1/32', '10.20.30.40/32'))
+        $global:PulseStreamPolicyJson[$name] = $policy | ConvertTo-Json -Depth 30
+        continue
+    }
+    else {
+        Join-Path $policyDirectory "$name.yaml"
+    }
     $policy = ConvertFrom-KubernetesYaml -Path $manifest
     $global:PulseStreamPolicyJson[$name] = $policy | ConvertTo-Json -Depth 30
 }
@@ -74,7 +86,7 @@ function Assert-ValidatorRejects {
     )
 
     try {
-        & $validator -Namespace "policy-test"
+        & $validator -Namespace "policy-test" -RedisCidr "10.20.30.40/32"
     } catch {
         if ($_.Exception.Message -match $ExpectedMessage) {
             Write-Host "[ok] $Description was rejected"
@@ -87,7 +99,32 @@ function Assert-ValidatorRejects {
 }
 
 try {
-    & $validator -Namespace "policy-test"
+    & $validator -Namespace "policy-test" -RedisCidr "10.20.30.40/32"
+
+    $ingestion = Get-PolicyObject -Name "ingestion-service"
+    $ingestion.spec.egress = @($ingestion.spec.egress | Where-Object { $_.ports.port -notcontains 6379 })
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    Assert-ValidatorRejects -ExpectedMessage "Ingestion Redis egress" -Description "missing Redis egress"
+
+    $ingestion = $originalIngestion | ConvertTo-Json -Depth 30 | ConvertFrom-Json
+    ($ingestion.spec.egress | Where-Object { $_.ports.port -contains 6379 }).to[0].ipBlock.cidr = '0.0.0.0/0'
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    Assert-ValidatorRejects -ExpectedMessage "Ingestion Redis egress" -Description "unscoped Redis egress"
+
+    Set-PolicyObject -Name "ingestion-service" -Policy $originalIngestion
+    $ingestion = Get-PolicyObject -Name "ingestion-service"
+    $traefik = $ingestion.spec.ingress[0].from | Where-Object {
+        $_.namespaceSelector.matchLabels.'kubernetes.io/metadata.name' -eq 'ingress-system'
+    }
+    $traefik.podSelector = [pscustomobject]@{}
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    Assert-ValidatorRejects -ExpectedMessage "Ingestion HTTP ingress must be restricted" `
+        -Description "an ingestion ingress peer permitting every pod in the Traefik namespace"
+
+    $ingestion.spec.ingress[0].PSObject.Properties.Remove("from")
+    Set-PolicyObject -Name "ingestion-service" -Policy $ingestion
+    & $validator -Namespace "policy-test" -DevelopmentNodePort
+    Set-PolicyObject -Name "ingestion-service" -Policy $originalIngestion
 
     # The telemetry exception must remain exact. An extra broad ingress rule
     # would allow ordinary pods and must make the structural validator fail.

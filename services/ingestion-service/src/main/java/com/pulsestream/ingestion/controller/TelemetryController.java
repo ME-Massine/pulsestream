@@ -4,6 +4,9 @@ import com.pulsestream.ingestion.dto.TelemetryIngestionRequestDto;
 import com.pulsestream.ingestion.mapper.TelemetryEventMapper;
 import com.pulsestream.ingestion.model.TelemetryEvent;
 import com.pulsestream.ingestion.service.KafkaProducerService;
+import com.pulsestream.ingestion.security.IngestionSecurity;
+import com.pulsestream.ingestion.security.ProducerIdentity;
+import java.util.Optional;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
@@ -20,20 +23,25 @@ public class TelemetryController {
     private final TelemetryEventMapper telemetryEventMapper;
     private final KafkaProducerService kafkaProducerService;
     private final Tracer tracer;
+    private final Optional<IngestionSecurity> security;
 
     public TelemetryController(
             TelemetryEventMapper telemetryEventMapper,
             KafkaProducerService kafkaProducerService,
-            OpenTelemetry openTelemetry
+            OpenTelemetry openTelemetry,
+            Optional<IngestionSecurity> security
     ) {
         this.telemetryEventMapper = telemetryEventMapper;
         this.kafkaProducerService = kafkaProducerService;
+        this.security = security;
         this.tracer = openTelemetry.getTracer(TelemetryController.class.getName());
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void ingestTelemetry(@Valid @RequestBody TelemetryIngestionRequestDto request) {
+    public void ingestTelemetry(@Valid @RequestBody TelemetryIngestionRequestDto request,
+            @RequestAttribute(name = ProducerIdentity.REQUEST_ATTRIBUTE, required = false) ProducerIdentity identity) {
+        security.ifPresent(boundary -> boundary.authorize(identity, request));
         Span span = tracer.spanBuilder("TelemetryController.ingestTelemetry").startSpan();
         span.setAttribute("pulsestream.event.id", request.eventId());
         span.setAttribute("pulsestream.tenant.id", request.tenantId());
