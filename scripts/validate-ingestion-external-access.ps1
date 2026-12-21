@@ -8,7 +8,7 @@
 param(
     [string] $Namespace = "default",
     # The NodePort Service under test, from
-    # infrastructure/kubernetes/ingestion-service/service-nodeport.yaml.
+    # infrastructure/kubernetes/overlays/ingestion-development/service-nodeport.yaml.
     [string] $ServiceName = "ingestion-service-external",
     # Label selector of the workload behind it, as set in deployment.yaml.
     [string] $AppLabel = "ingestion-service",
@@ -47,7 +47,7 @@ Write-Host "Validating external access to '$ServiceName' in namespace '$Namespac
 # asserted, and three jsonpath reads would race a Service edited between calls.
 $serviceJson = Invoke-KubectlChecked `
     -KubectlArgs @("get", "service", $ServiceName, "--namespace", $Namespace, "-o", "json") `
-    -ErrorContext "Service '$ServiceName' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/ingestion-service/"
+    -ErrorContext "Service '$ServiceName' was not found in namespace '$Namespace'. Apply the ingestion-development overlay."
 
 $service = $serviceJson | ConvertFrom-Json
 

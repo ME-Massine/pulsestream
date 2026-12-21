@@ -255,10 +255,10 @@ either a direct push or notes that do not describe the whole release. Pass
 Three routes, in the order they are usually needed.
 
 **From a running pod.** The status carries the digest that was actually pulled,
-which is the identity the lock is keyed by:
+which is the identity the lock is keyed by. Set `WORKLOAD_NAMESPACE` and `POD_NAME` to identify the deployed pod.
 
 ```bash
-kubectl get pod <pod> -o jsonpath='{.status.containerStatuses[0].imageID}'
+kubectl -n "$WORKLOAD_NAMESPACE" get pod "$POD_NAME" -o jsonpath='{.status.containerStatuses[0].imageID}'
 ```
 
 **From the digest to the commit.** Look it up in the release lock:
@@ -280,6 +280,8 @@ docker buildx imagetools inspect \
 
 ## Upgrading
 
+Set `WORKLOAD_NAMESPACE` in the deployment shell to the confirmed namespace for the platform workloads. Use the same value for the release commands and the production ingestion runbook.
+
 1. Pick the `main` commit to release and confirm its checks are green.
 2. Run **Release promotion** with `dry_run` on. It resolves the digests, writes
    the lock and the notes, and prints them to the run summary without touching
@@ -288,15 +290,16 @@ docker buildx imagetools inspect \
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set:
+5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and [pin the production image](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#pin-the-production-image) to the reviewed release digest before applying the overlay. This preserves the credential configuration and Redis access. Private development clusters use the ingestion-development overlay.
 
    ```bash
-   kubectl apply -f infrastructure/kubernetes/ingestion-service/
-   kubectl apply -f infrastructure/kubernetes/telemetry-processor/
-   kubectl apply -f infrastructure/kubernetes/query-service/
-   kubectl rollout status deployment/ingestion-service
-   kubectl rollout status deployment/telemetry-processor
-   kubectl rollout status deployment/query-service
+   : "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
+   kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
+   kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/telemetry-processor/
+   kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/query-service/
+   kubectl -n "$WORKLOAD_NAMESPACE" rollout status deployment/ingestion-service
+   kubectl -n "$WORKLOAD_NAMESPACE" rollout status deployment/telemetry-processor
+   kubectl -n "$WORKLOAD_NAMESPACE" rollout status deployment/query-service
    ```
 
 6. For a final release, tag the merge commit so the released manifests are
@@ -322,31 +325,53 @@ and reviewed without publishing a final release.
 
 A rollback restores both halves of what was deployed: the image and the manifest
 set that configured it. Restoring only the image leaves the previous release's
-probes, resources and ConfigMap references pointed at it.
+probes, resources and ConfigMap references pointed at it. Set `WORKLOAD_NAMESPACE`
+to the confirmed namespace for the rollback commands and the ingestion runbook.
 
-**Immediate, one service** — undoes the last rollout for that Deployment:
-
-```bash
-kubectl rollout undo deployment/query-service
-kubectl rollout status deployment/query-service
-```
-
-**The full previous release**, from the repository:
+**Immediate, one service (except production ingestion)** — undoes the last
+rollout for that Deployment:
 
 ```bash
-# 1. The manifests as they were at the previous release
-git checkout v0.6.0 -- infrastructure/kubernetes/
-
-# 2. Confirm they are the previous release's digests, not a mix
-pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion v0.6.0
-
-# 3. Apply them
-kubectl apply -f infrastructure/kubernetes/ingestion-service/
-kubectl apply -f infrastructure/kubernetes/telemetry-processor/
-kubectl apply -f infrastructure/kubernetes/query-service/
+: "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
+kubectl -n "$WORKLOAD_NAMESPACE" rollout undo deployment/query-service
+kubectl -n "$WORKLOAD_NAMESPACE" rollout status deployment/query-service
 ```
 
-Then restore the working tree (`git checkout HEAD -- infrastructure/kubernetes/`)
+**Production ingestion, whether rolled back alone or in a full release.** Do not
+use the generic `rollout undo` procedure for ingestion; it can restore a ReplicaSet
+without production authentication. First follow the [ingestion write-pause
+procedure](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#pause-ingestion-writes)
+for both external and internal producers, and wait for every old ingestion pod to
+exit. Restore only a reviewed authentication-capable digest using the previous
+release's production overlay and current site settings, including the current
+credential registry. Do not restore a historical registry that may contain
+revoked credentials. Keep writes paused if the desired release does not support
+authentication, even if the rollback for the other services succeeds.
+
+For a full rollback to an authentication-capable release, set `SECURE_RELEASE`
+to the reviewed tag and restore the checked manifests:
+
+```bash
+: "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
+git checkout "$SECURE_RELEASE" -- infrastructure/kubernetes/
+pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion "$SECURE_RELEASE"
+
+# Retain the site settings and pin the production overlay to the reviewed rollback digest.
+kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
+kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/telemetry-processor/
+kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/query-service/
+```
+
+For an ingestion-only rollback, apply only the production ingestion overlay with
+the validated digest and matching configuration. For a full rollback to a release
+without production authentication, apply only the processor and query manifests.
+Keep the legacy NodePort absent and normal producers paused. Follow the
+[reopen gates](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#verify-before-reopening-writes)
+to check every restored ingestion replica before restoring the public route.
+After restoring the route, verify the live certificate and HTTPS canary before
+resuming producers. If a live check fails, withdraw the route again.
+
+After a full rollback, restore the working tree (`git checkout HEAD -- infrastructure/kubernetes/`)
 and open a pull request reverting the promotion, so `main` describes what is
 actually running.
 

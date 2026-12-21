@@ -19,6 +19,21 @@ class KafkaProducerConfigurationTest {
     private final KafkaProducerConfiguration configuration = new KafkaProducerConfiguration();
 
     @Test
+    void defaultPropertiesAllowBothKafkaProducersToStart() {
+        var properties = new PulsestreamKafkaProperties();
+        var raw = (DefaultKafkaProducerFactory<?, ?>) configuration.telemetryProducerFactory(
+                properties, JsonMapper.builder().build());
+        var dlq = (DefaultKafkaProducerFactory<?, ?>) configuration.dlqProducerFactory(properties);
+        try (var rawProducer = raw.createProducer(); var dlqProducer = dlq.createProducer()) {
+            assertThat(rawProducer).isNotNull();
+            assertThat(dlqProducer).isNotNull();
+        } finally {
+            raw.destroy();
+            dlq.destroy();
+        }
+    }
+
+    @Test
     @DisplayName("should serialize telemetry event timestamps as ISO-8601 using the configured JSON mapper")
     void shouldSerializeTelemetryEventTimestampsAsIso8601UsingConfiguredJsonMapper() {
         PulsestreamKafkaProperties properties = new PulsestreamKafkaProperties();

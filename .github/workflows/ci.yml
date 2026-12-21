@@ -284,6 +284,8 @@ jobs:
       KUBECONFORM_VERSION: v0.6.7
       KUBERNETES_VERSION: "1.30.0"
       STRIMZI_CRD_CATALOG_COMMIT: ad3b08c5045129d7bb1eeffd8e61719b2c8dd1e2
+      TRAEFIK_CHART_TAG: v43.0.0
+      CERT_MANAGER_TAG: v1.21.3
 
     steps:
       - name: Checkout repository
@@ -314,10 +316,36 @@ jobs:
               "${base}/${kind}_v1.json" -o "${schema_dir}/${kind}_v1.json"
           done
 
-      # Helm values files are inputs to charts, not Kubernetes resources, and
-      # are named *-values.yaml by convention. The CRD catalog makes Strimzi
-      # Kafka, KafkaNodePool, and KafkaTopic resources validate under the same
-      # strict, fail-closed command as built-in kinds.
+      - name: Extract pinned ingestion ingress schemas
+        shell: bash
+        run: |
+          set -euo pipefail
+          crds="${RUNNER_TEMP}/ingestion-crds"
+          mkdir -p "$crds"
+          for kind in ingressroutes middlewares tlsoptions; do
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/traefik/traefik-helm-chart/${TRAEFIK_CHART_TAG}/traefik/crds/traefik.io_${kind}.yaml" \
+              -o "${crds}/${kind}.yaml"
+          done
+          curl -fsSL --retry 3 \
+            "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_TAG}/cert-manager.crds.yaml" \
+            -o "${crds}/cert-manager.yaml"
+          ruby -ryaml -rjson -rfileutils -e '
+            target, *sources = ARGV
+            sources.each do |source|
+              YAML.load_stream(File.read(source)).compact.each do |crd|
+                spec = crd.fetch("spec")
+                directory = File.join(target, spec.fetch("group"))
+                FileUtils.mkdir_p(directory)
+                spec.fetch("versions").select { |version| version.fetch("served") }.each do |version|
+                  name = "#{spec.fetch("names").fetch("kind").downcase}_#{version.fetch("name")}.json"
+                  File.write(File.join(directory, name), JSON.generate(version.fetch("schema").fetch("openAPIV3Schema")))
+                end
+              end
+            end
+          ' "${RUNNER_TEMP}/kubeconform-schemas" "$crds"/*.yaml
+
+      # Chart values and Kustomization inputs are validated through their rendered resources.
       - name: Validate Kubernetes resources
         shell: bash
         run: |
@@ -330,7 +358,15 @@ jobs:
             echo "No Kubernetes manifests found."
             exit 1
           fi
-          echo "Validating ${#manifests[@]} manifest file(s)"
+          overlays=infrastructure/kubernetes/overlays
+          kubectl kustomize "${overlays}/ingestion-development" > "${RUNNER_TEMP}/ingestion-development.yaml"
+          kubectl kustomize "${overlays}/ingestion-production" > "${RUNNER_TEMP}/ingestion-production.yaml"
+          helm template ingestion-edge traefik --repo https://traefik.github.io/charts \
+            --version "${TRAEFIK_CHART_TAG#v}" --kube-version "${KUBERNETES_VERSION}" --namespace ingress-system \
+            -f "${overlays}/ingestion-production/traefik-values.yaml" > "${RUNNER_TEMP}/ingestion-edge.yaml"
+          manifests+=("${RUNNER_TEMP}/ingestion-development.yaml" "${RUNNER_TEMP}/ingestion-production.yaml"
+            "${RUNNER_TEMP}/ingestion-edge.yaml")
+          echo "Validating ${#manifests[@]} manifest file(s)."
           kubeconform \
             -strict \
             -summary \

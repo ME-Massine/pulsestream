@@ -30,6 +30,7 @@ The release name and namespace are **not** free choices. `prometheus` in `monito
 | `prometheus` | Prometheus' own `/metrics` | Proves the server is collecting even when no platform workload is deployed. |
 | `ingestion-service` | `/actuator/prometheus` on every `ingestion-service` pod, port `http` (8081) | Service metrics, and the source of the `http_requests_per_second` custom metric (#152). |
 | `query-service` | `/actuator/prometheus` on every `query-service` pod, port `http` (8083) | Service metrics. |
+| `ingestion-edge` | Private `metrics` port on the dedicated Traefik release in `ingress-system` | HTTPS router request counters, including edge rejections, when the production gateway is deployed. |
 | `telemetry-processor` | `/metrics` on every processor pod, port `http` (8082) | Processing, persistence, publication and replay metrics. |
 | `kafka-exporter` | `/metrics` on the Strimzi exporter pod, port `tcp-prometheus` (9404) | Committed-offset lag by partition for the processor's raw group. |
 
@@ -44,7 +45,7 @@ pods in `monitoring` to the main port.
 
 ### NetworkPolicies and an enforcing CNI
 
-`ingestion-service` admits its `http` port from **any** peer, so it is scraped from any namespace regardless of CNI.
+The ingestion base policy admits the Prometheus server pods in `monitoring` on the `http` port. The private Traefik metrics port is discovered directly on gateway pods and is outside the HTTPS LoadBalancer Service.
 
 `query-service` admits its `http` port from the same namespace, plus one narrowly-scoped exception for this Prometheus: [`../network-policies/query-service.yaml`](../network-policies/query-service.yaml) carries an ingress rule admitting only pods in the `monitoring` namespace that also carry the chart's own server-pod labels (`app.kubernetes.io/name=prometheus`, `app.kubernetes.io/component=server`, `app.kubernetes.io/instance=prometheus` - verified against `helm template` for `prometheus-community/prometheus` 29.27.0). That rule is what lets a Prometheus installed as documented above scrape `query-service` on a cluster whose CNI enforces NetworkPolicy (Calico, Cilium); it does not admit any other pod placed in `monitoring`. kind v0.31.0 includes NetworkPolicy enforcement.
 
