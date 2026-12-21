@@ -36,10 +36,10 @@ class IngestionSecurityConfiguration {
 
     @Bean
     FilterRegistrationBean<IngestionSecurityFilter> ingestionSecurityFilter(JsonMapper json,
-            OpenTelemetry telemetry, IngestionSecurityAudit audit,
+            OpenTelemetry telemetry, IngestionSecurityAudit audit, IngestionSecurity security,
             @Value("${pulsestream.ingestion.security.credentials-file:/run/pulsestream/ingestion/credentials.json}")
             Path credentialsFile) {
-        var filter = new IngestionSecurityFilter(ProducerCredentials.load(credentialsFile), audit, json, telemetry);
+        var filter = new IngestionSecurityFilter(ProducerCredentials.load(credentialsFile), security, audit, json, telemetry);
         return new FilterRegistrationBean<>(filter);
     }
 }

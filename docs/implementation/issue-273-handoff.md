@@ -4,7 +4,7 @@ Owner `@ME-Massine` · [Issue #273](https://github.com/ME-Massine/pulsestream/is
 
 ## Outcome
 
-The production overlay exposes the telemetry write endpoint over HTTPS through Traefik. Ingestion verifies producer bearer credentials, checks the tenant and source, and applies a shared Redis quota before calling the Kafka publisher. The internal Service remains `ingestion-service:8081`. Development NodePort 30081 requires the development overlay. Accepted telemetry keeps the existing raw Kafka contract and HTTP 202 behavior. The ingestion Kafka delivery timeout defaults to 31 seconds to cover the producer's request timeout and linger. The HTTP publish wait remains five seconds.
+The production overlay exposes the telemetry write endpoint over HTTPS through Traefik. Ingestion verifies producer bearer credentials, applies a shared Redis quota before parsing the request body, and checks the tenant and source before calling the Kafka publisher. The internal Service remains `ingestion-service:8081`. Development NodePort 30081 requires the development overlay. Accepted telemetry keeps the existing raw Kafka contract and HTTP 202 behavior. The ingestion Kafka delivery timeout defaults to 31 seconds to cover the producer's request timeout and linger. The HTTP publish wait remains five seconds.
 
 The [production runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) covers issuer, Redis, credential provisioning, rollout, validation, and rotation. The production overlay expects the reviewed ingestion image digest, a configured DNS hostname and issuer, and the private Redis destination CIDR.
 
@@ -46,6 +46,8 @@ Producer authorization and quota rejections preserve their status and headers fo
 Ingestion Maven `verify` passed all 40 tests and the coverage gates. New HTTP tests cover 403, 429, and 503 without a JSON response body and preserve `Retry-After` for 429. The audit test confirms two log entries for 1,001 counted invalid-credential rejections across two intervals. The PowerShell 7 offline suite passed all 19 tests. Mocked runbook execution confirmed the non-default namespace and live TLS check ordering. A local Traefik 3.8.0 run counted all 20 HTTP 401 responses, omitted their access logs, and logged the HTTP 413 control request.
 
 The preceding PR head failed the telemetry-processor CodeQL job during Maven download. Hosted CI on the follow-up, target-environment acceptance, and joint review remain pending. [Failed CodeQL job](https://github.com/ME-Massine/pulsestream/actions/runs/49626617761/job/152836067432)
+
+The quota now counts authenticated malformed and unauthorized requests that reach the application. Use a fresh window for the 60-valid-request deployment check. Target-environment acceptance remains pending; attach the load-balancer, public ACME and NetworkPolicy results before sign-off.
 
 ## Developer Git commands
 

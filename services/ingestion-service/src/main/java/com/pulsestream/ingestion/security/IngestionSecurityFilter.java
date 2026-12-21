@@ -1,6 +1,6 @@
 package com.pulsestream.ingestion.security;
 
-import com.pulsestream.ingestion.exception.ErrorResponse;
+import com.pulsestream.ingestion.exception.GlobalExceptionHandler;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
@@ -16,11 +16,9 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.time.Instant;
 import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -43,13 +41,16 @@ final class IngestionSecurityFilter extends OncePerRequestFilter {
     };
 
     private final ProducerCredentials credentials;
+    private final IngestionSecurity security;
     private final IngestionSecurityAudit audit;
     private final JsonMapper json;
     private final Tracer tracer;
 
-    IngestionSecurityFilter(ProducerCredentials credentials, IngestionSecurityAudit audit, JsonMapper json,
+    IngestionSecurityFilter(ProducerCredentials credentials, IngestionSecurity security,
+            IngestionSecurityAudit audit, JsonMapper json,
             OpenTelemetry telemetry) {
         this.credentials = credentials;
+        this.security = security;
         this.audit = audit;
         this.json = json;
         this.tracer = telemetry.getTracer(IngestionSecurityFilter.class.getName());
@@ -79,30 +80,37 @@ final class IngestionSecurityFilter extends OncePerRequestFilter {
         var headers = request.getHeaders(HttpHeaders.AUTHORIZATION);
         ProducerIdentity identity = headers.hasMoreElements() ? credentials.authenticate(headers.nextElement()) : null;
         if (identity == null || headers.hasMoreElements()) {
-            reject(response, INVALID_CREDENTIALS);
+            reject(request, response, audit.rejection(INVALID_CREDENTIALS));
+            return;
+        }
+
+        try {
+            security.checkQuota(identity);
+        } catch (IngestionRejection rejection) {
+            reject(request, response, rejection);
             return;
         }
 
         var encodings = request.getHeaders(HttpHeaders.CONTENT_ENCODING);
         if (encodings.hasMoreElements()
                 && (!"identity".equalsIgnoreCase(encodings.nextElement()) || encodings.hasMoreElements())) {
-            reject(response, UNSUPPORTED_ENCODING);
+            reject(request, response, audit.rejection(UNSUPPORTED_ENCODING));
             return;
         }
 
         if (request.getContentLengthLong() > MAX_BODY_BYTES) {
-            reject(response, BODY_TOO_LARGE);
+            reject(request, response, audit.rejection(BODY_TOO_LARGE));
             return;
         }
         byte[] body;
         try {
             body = request.getInputStream().readNBytes(MAX_BODY_BYTES + 1);
         } catch (IOException ex) {
-            reject(response, MALFORMED_REQUEST);
+            reject(request, response, audit.rejection(MALFORMED_REQUEST));
             return;
         }
         if (body.length > MAX_BODY_BYTES) {
-            reject(response, BODY_TOO_LARGE);
+            reject(request, response, audit.rejection(BODY_TOO_LARGE));
             return;
         }
 
@@ -115,17 +123,14 @@ final class IngestionSecurityFilter extends OncePerRequestFilter {
         }
     }
 
-    private void reject(HttpServletResponse response, IngestionRejection.Reason reason) throws IOException {
-        var rejection = audit.rejection(reason);
-        var status = rejection.status();
-        response.setStatus(status.value());
-        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        if (status == HttpStatus.UNAUTHORIZED) {
-            response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+    private void reject(HttpServletRequest request, HttpServletResponse response, IngestionRejection rejection)
+            throws IOException {
+        var result = GlobalExceptionHandler.ingestionRejectionResponse(rejection, request);
+        response.setStatus(result.getStatusCode().value());
+        result.getHeaders().forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
+        if (result.getBody() != null) {
+            json.writeValue(response.getOutputStream(), result.getBody());
         }
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        json.writeValue(response.getOutputStream(), new ErrorResponse(Instant.now(), status.value(),
-                status.getReasonPhrase(), status.getReasonPhrase(), "/api/v1/events", List.of()));
     }
 
     private static final class BufferedRequest extends HttpServletRequestWrapper {

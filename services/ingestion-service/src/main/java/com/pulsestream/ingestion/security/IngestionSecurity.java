@@ -22,7 +22,9 @@ public final class IngestionSecurity {
         if (!identity.tenantId().equals(event.tenantId()) || !identity.source().equals(event.source())) {
             throw audit.rejection(UNAUTHORIZED_PRODUCER);
         }
+    }
 
+    void checkQuota(ProducerIdentity identity) {
         long retryAfterMillis;
         try {
             retryAfterMillis = limiter.retryAfterMillis(identity);

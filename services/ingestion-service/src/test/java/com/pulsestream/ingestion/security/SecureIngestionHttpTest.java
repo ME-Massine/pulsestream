@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -86,6 +87,11 @@ class SecureIngestionHttpTest {
         }
     }
 
+    @BeforeEach
+    void allowQuotaByDefault() {
+        when(redis.execute(any(RedisScript.class), anyList(), eq("60"), eq("60000"))).thenReturn(0L);
+    }
+
     @Test
     void rejectsInvalidCredentialsBeforeParsingAndAuditsWithoutSecrets(CapturedOutput output) throws Exception {
         assertThat(post("not JSON", null).statusCode()).isEqualTo(401);
@@ -107,7 +113,8 @@ class SecureIngestionHttpTest {
     void rejectsTenantAndSourceMismatchWithoutPublishing() throws Exception {
         assertThat(post(BODY.replace("factory-01", "factory-02"), FIRST).statusCode()).isEqualTo(403);
         assertThat(post(BODY.replace("gateway", "Gateway"), FIRST).statusCode()).isEqualTo(403);
-        verifyNoInteractions(redis, publisher);
+        verify(redis, times(2)).execute(any(RedisScript.class), anyList(), eq("60"), eq("60000"));
+        verifyNoInteractions(publisher);
     }
 
     @Test
@@ -124,7 +131,25 @@ class SecureIngestionHttpTest {
                 .POST(HttpRequest.BodyPublishers.ofString(BODY))).statusCode()).isEqualTo(415);
         assertThat(output.getAll()).contains("reason=malformed_request", "reason=body_too_large", "reason=unsupported_encoding")
                 .doesNotContain(FIRST, ROTATED);
-        verifyNoInteractions(redis, publisher);
+        verify(redis, times(6)).execute(any(RedisScript.class), anyList(), eq("60"), eq("60000"));
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void malformedRequestConsumesQuotaBeforeParsingAcrossRotatedTokens() throws Exception {
+        var keys = new java.util.ArrayList<List<String>>();
+        when(redis.execute(any(RedisScript.class), anyList(), eq("60"), eq("60000"))).thenAnswer(call -> {
+            keys.add(call.getArgument(1));
+            return keys.size() == 1 ? 0L : 1401L;
+        });
+
+        assertThat(post("not JSON", FIRST).statusCode()).isEqualTo(400);
+        var limited = post("not JSON", ROTATED);
+        assertThat(limited.statusCode()).isEqualTo(429);
+        assertThat(limited.headers().firstValue("Retry-After")).contains("2");
+        assertThat(keys).hasSize(2);
+        assertThat(keys.getFirst()).isEqualTo(keys.getLast());
+        verifyNoInteractions(publisher);
     }
 
     @Test
@@ -162,7 +187,7 @@ class SecureIngestionHttpTest {
     @ValueSource(strings = {"text/plain", "application/json;q=0, */*;q=1"})
     void preservesRejectionStatusesAndHeadersWhenJsonIsUnacceptable(String accept) throws Exception {
         when(redis.execute(any(RedisScript.class), anyList(), eq("60"), eq("60000")))
-                .thenReturn(1401L)
+                .thenReturn(0L, 1401L)
                 .thenThrow(new DataAccessResourceFailureException("quota unavailable"));
 
         assertBodylessRejection(postWithAccept(BODY.replace("factory-01", "factory-02"), accept), 403);
@@ -180,7 +205,7 @@ class SecureIngestionHttpTest {
         assertThat(response.statusCode()).isEqualTo(403);
         assertThat(response.headers().firstValue("Content-Type")).contains("application/json");
         assertThat(response.body()).contains("\"status\":403");
-        verifyNoInteractions(redis, publisher);
+        verifyNoInteractions(publisher);
     }
 
     private HttpResponse<String> postWithAccept(String body, String accept) throws Exception {

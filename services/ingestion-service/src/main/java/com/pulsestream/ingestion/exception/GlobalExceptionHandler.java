@@ -86,6 +86,11 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(IngestionRejection.class)
     public ResponseEntity<ErrorResponse> handleIngestionRejection(IngestionRejection ex, HttpServletRequest request) {
+        return ingestionRejectionResponse(ex, request);
+    }
+
+    public static ResponseEntity<ErrorResponse> ingestionRejectionResponse(
+            IngestionRejection ex, HttpServletRequest request) {
         HttpStatus status = ex.status();
         var response = ResponseEntity.status(status).cacheControl(CacheControl.noStore());
         if (status == HttpStatus.TOO_MANY_REQUESTS) {
