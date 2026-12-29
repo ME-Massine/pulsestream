@@ -355,7 +355,7 @@ Dashboard JSON is version-controlled under [`observability/grafana/dashboards`](
 
 #### Prometheus 3 and Grafana 13 upgrade
 
-The stack runs `prom/prometheus:v3.16.0` and `grafana/grafana:13.4.0`. Kubernetes
+The stack runs `prom/prometheus:v3.17.0` and `grafana/grafana:13.4.1`. Kubernetes
 keeps its separately reviewed, digest-pinned images. Both local services reuse
 their existing volumes:
 
