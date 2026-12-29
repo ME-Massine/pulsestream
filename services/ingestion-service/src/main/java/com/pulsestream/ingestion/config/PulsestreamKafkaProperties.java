@@ -45,7 +45,8 @@ public class PulsestreamKafkaProperties {
 
         private Integer retries = 3;
 
-        private Duration deliveryTimeout = Duration.ofSeconds(30);
+        // Kafka requires delivery timeout to cover the request timeout plus linger.
+        private Duration deliveryTimeout = Duration.ofSeconds(31);
 
         private Duration publishTimeout = Duration.ofSeconds(5);
 

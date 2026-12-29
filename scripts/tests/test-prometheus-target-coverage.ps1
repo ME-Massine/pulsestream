@@ -208,16 +208,26 @@ function global:kubectl {
     $global:LASTEXITCODE = 0
 
     if ($stringArguments[0] -eq "get" -and $stringArguments[1] -eq "deployment") {
+        if ($stringArguments[2] -eq 'ingestion-edge-traefik') {
+            if ($global:PulseStreamGateway) { return 'deployment.apps/ingestion-edge-traefik' }
+            return ''
+        }
         return $deploymentJson
     }
     if ($stringArguments[0] -eq "get" -and $stringArguments[1] -eq "service") {
         return "{}"
     }
     if ($stringArguments[0] -eq "get" -and $stringArguments[1] -eq "configmap") {
+        if ($global:PulseStreamEdgeJob) {
+            return @{ data = @{ 'prometheus.yml' = $prometheusYaml + "`n  - job_name: ingestion-edge" } } | ConvertTo-Json
+        }
         return $configMapJson
     }
     if ($stringArguments[0] -eq "get" -and $stringArguments[1] -eq "pods") {
         $selector = $stringArguments[[Array]::IndexOf($stringArguments, "-l") + 1]
+        if ($selector -eq 'app.kubernetes.io/name=traefik,app.kubernetes.io/instance=ingestion-edge-ingress-system') {
+            return New-ReadyPodsJson -PodNames @('edge-a', 'edge-b')
+        }
         $jobName = ($selector -split "=", 2)[1]
         return New-ReadyPodsJson -PodNames $global:PulseStreamReadyPods[$jobName]
     }
@@ -354,7 +364,24 @@ try {
     if (-not $rejectedMissingUp) {
         throw "validate-prometheus-kubernetes.ps1 accepted a job where up{job=...}=1 does not cover every Ready pod."
     }
+    Reset-PulseStreamCoverage
+    $global:PulseStreamGateway = $true
+    foreach ($expected in @('must have one ingestion-edge job', 'missing for 2 of 2 Ready pod')) {
+        $failure = $null
+        try { Invoke-Validator | Out-Null } catch { $failure = $_.Exception.Message }
+        if ($failure -notmatch $expected) { throw "Expected gateway validation failure '$expected', got '$failure'" }
+        $global:PulseStreamEdgeJob = $true
+    }
+    $global:PulseStreamCoverage['ingestion-edge'] = @{
+        Targets = @('edge-a', 'edge-b')
+        Up = @('edge-a', 'edge-b')
+    }
+    $global:PulseStreamTargetNamespaceOverrides['ingestion-edge/edge-a'] = 'ingress-system'
+    $global:PulseStreamTargetNamespaceOverrides['ingestion-edge/edge-b'] = 'ingress-system'
+    Invoke-Validator | Out-Null
+    Write-Host "[ok] healthy production gateway targets cover both Ready replicas"
 } finally {
+    Remove-Variable -Name PulseStreamGateway, PulseStreamEdgeJob -Scope Global -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath Function:\kubectl -ErrorAction SilentlyContinue
     Remove-Variable -Name PulseStreamReadyPods, PulseStreamCoverage, PulseStreamWorkloadNamespace, PulseStreamTargetNamespaceOverrides -Scope Global -ErrorAction SilentlyContinue
 }

@@ -21,7 +21,7 @@ function Get-HorizontalPodAutoscaler {
     param([string] $Name)
     $json = Invoke-KubectlChecked `
         -KubectlArgs @("get", "hpa", $Name, "--namespace", $Namespace, "-o", "json") `
-        -ErrorContext "HorizontalPodAutoscaler '$Name' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/ingestion-service/"
+        -ErrorContext "HorizontalPodAutoscaler '$Name' was not found in namespace '$Namespace'. Apply the ingestion overlay for this environment: infrastructure/kubernetes/overlays/ingestion-development, or follow infrastructure/kubernetes/overlays/ingestion-production/README.md. Never apply the base directory."
     return $json | ConvertFrom-Json
 }
 

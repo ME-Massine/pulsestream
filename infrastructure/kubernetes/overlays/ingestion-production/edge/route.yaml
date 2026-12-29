@@ -1,0 +1,19 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ingestion-https
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`ingest.example.invalid`) && Method(`POST`) && Path(`/api/v1/events`)
+      kind: Rule
+      middlewares:
+        - name: ingestion-body-limit
+      services:
+        - name: ingestion-service
+          port: 8081
+  tls:
+    secretName: ingestion-tls
+    options:
+      name: ingestion-tls

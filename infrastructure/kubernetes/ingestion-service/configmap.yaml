@@ -5,10 +5,7 @@
 # environment without editing or rebuilding the Deployment, keeping the
 # Deployment manifest reusable.
 #
-# Only non-sensitive values belong here (cluster-internal endpoints, log
-# levels). ingestion-service reads no credentials today (the local Kafka broker
-# runs without auth), so it has no companion Secret. If a secured broker is
-# introduced, its SASL credentials go in a Secret, never in this ConfigMap.
+# Only non-sensitive values belong here. The production overlay references a Secret.
 #
 # Keys use the container's environment-variable names; the application binds
 # them through Spring relaxed binding (application.yml).

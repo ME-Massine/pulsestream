@@ -29,16 +29,25 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # HTTP ingest on 8081 from ANY source, deliberately unrestricted by peer.
-    # External producers arrive through the NodePort Service (#145,
-    # service-nodeport.yaml), whose default `externalTrafficPolicy: Cluster`
-    # SNATs the client to a node IP; kubelet liveness/readiness probes arrive as
-    # a node IP too. Neither is a pod, so no podSelector/namespaceSelector can
-    # match them, and the endpoint is intentionally reachable by "anything that
-    # can reach a node" (#145). So 8081 is open to all peers while every other
-    # port on these pods stays denied by the default-deny above.
-    - ports:
-        - port: http # named container port -> 8081 (deployment.yaml)
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: ingestion-edge-ingress-system
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+              app.kubernetes.io/instance: prometheus
+      ports:
+        - port: http
           protocol: TCP
   egress:
     # DNS. Required first: with Egress in policyTypes, all egress is denied by

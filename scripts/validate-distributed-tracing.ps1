@@ -12,6 +12,12 @@ param(
     # long we wait for the processor to consume the generated event and emit its
     # own trace.
     [int] $LookbackSeconds = 300,
+    # Production ingestion requires a bearer token whose credential names exactly
+    # this tenant and source. Prefer the environment variable, which keeps the
+    # token out of shell history. The development overlay needs no token.
+    [string] $IngestionToken = $env:PULSESTREAM_INGESTION_TOKEN,
+    [string] $TenantId = "trace-validation",
+    [string] $Source = "validate-distributed-tracing",
     [int] $TimeoutSeconds = 60
 )
 
@@ -82,15 +88,14 @@ Invoke-WithRetry `
 # 3. Generate a request. The event id is unique so we can locate the exact trace
 #    it produces; the controller records it on the span as `pulsestream.event.id`.
 $eventId = [Guid]::NewGuid().ToString()
-$tenantId = "trace-validation"
 $deviceId = "trace-validation-device-$eventId"
-$messageKey = Get-TelemetryOrderingKey -TenantId $tenantId -DeviceId $deviceId
+$messageKey = Get-TelemetryOrderingKey -TenantId $TenantId -DeviceId $deviceId
 $requestBody = @{
     eventId   = $eventId
-    tenantId  = $tenantId
+    tenantId  = $TenantId
     eventType = "telemetry.reading"
     timestamp = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-    source    = "validate-distributed-tracing"
+    source    = $Source
     version   = "1.0"
     payload   = @{
         deviceId   = $deviceId
@@ -102,11 +107,16 @@ $requestBody = @{
     }
 } | ConvertTo-Json -Depth 5
 
+$ingestionHeaders = @{}
+if (-not [string]::IsNullOrWhiteSpace($IngestionToken)) {
+    $ingestionHeaders["Authorization"] = "Bearer $IngestionToken"
+}
+
 try {
     Invoke-RestMethod -Method Post -Uri "$IngestionBaseUrl/api/v1/events" `
-        -ContentType "application/json" -Body $requestBody -TimeoutSec 10 | Out-Null
+        -Headers $ingestionHeaders -ContentType "application/json" -Body $requestBody -TimeoutSec 10 | Out-Null
 } catch {
-    throw "Failed to POST telemetry event to ingestion-service. $($_.Exception.Message)"
+    throw "Failed to POST telemetry event to ingestion-service. A 401 means production ingestion needs PULSESTREAM_INGESTION_TOKEN; a 403 means -TenantId and -Source do not match that token's credential. $($_.Exception.Message)"
 }
 Write-Host "[ok] Generated telemetry request (eventId: $eventId)"
 

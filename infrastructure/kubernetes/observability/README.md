@@ -51,10 +51,9 @@ kubectl rollout restart deployment/ingestion-service
 kubectl rollout restart deployment/telemetry-processor
 ```
 
-If the NetworkPolicies are applied, re-apply the two that gained an OTLP egress rule:
+Apply the updated [ingestion overlay](../ingestion-service/README.md) and processor policy for OTLP egress:
 
 ```powershell
-kubectl apply -f infrastructure/kubernetes/network-policies/ingestion-service.yaml
 kubectl apply -f infrastructure/kubernetes/network-policies/telemetry-processor.yaml
 ```
 
@@ -152,7 +151,7 @@ kubectl logs deploy/ingestion-service | Select-String -Pattern "otlp|Failed to e
 **6. The OTLP egress rules are shaped correctly.** The structural NetworkPolicy validator covers the two rules added here:
 
 ```powershell
-.\scripts\validate-network-policies.ps1
+.\scripts\validate-network-policies.ps1 -RedisCidr "<private Redis destination CIDR>"
 ```
 
 It asserts that `ingestion-service` and `telemetry-processor` each reach the collector on TCP 4318 with the namespace and pod selectors on a *single* peer, and that `query-service` has no 4318 egress. That check is CNI-independent, so unlike step 5 it is meaningful on a dev cluster whose CNI does not enforce policy — where a missing or over-wide rule is invisible because nothing is blocked either way. The offline equivalent, which needs no cluster at all, is `scripts/tests/test-network-policy-structure.ps1`.

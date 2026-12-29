@@ -32,6 +32,10 @@
 # Usage:
 #   ./scripts/validate-observability-stack.ps1
 #   ./scripts/validate-observability-stack.ps1 -WorkloadNamespace default -TimeoutSeconds 180
+#
+# Against the production ingestion overlay, set PULSESTREAM_INGESTION_TOKEN and
+# pass the tenant and source that its credential is assigned:
+#   ./scripts/validate-observability-stack.ps1 -TenantId <tenant> -Source <source>
 
 [CmdletBinding()]
 param(
@@ -69,6 +73,13 @@ param(
     [string] $IngestionBaseUrl = "",
     [int] $GrafanaLocalPort = 13000,
     [int] $IngestionLocalPort = 18081,
+
+    # Production ingestion requires a bearer token whose credential names exactly
+    # this tenant and source. Prefer the environment variable, which keeps the
+    # token out of shell history. The development overlay needs no token.
+    [string] $IngestionToken = $env:PULSESTREAM_INGESTION_TOKEN,
+    [string] $TenantId = "observability-stack-validation",
+    [string] $Source = "validate-observability-stack",
 
     [int] $TimeoutSeconds = 120
 )
@@ -347,7 +358,7 @@ $components = @(
     @{ Namespace = $MonitoringNamespace;    Deployment = $GrafanaService;        DeployedBy = "#155 (infrastructure/kubernetes/monitoring/grafana/)" },
     @{ Namespace = $ObservabilityNamespace; Deployment = $CollectorDeployment;   DeployedBy = "#157 (infrastructure/kubernetes/observability/)" },
     @{ Namespace = $ObservabilityNamespace; Deployment = $JaegerService;         DeployedBy = "#158 (infrastructure/kubernetes/observability/)" },
-    @{ Namespace = $WorkloadNamespace;      Deployment = $IngestionService;      DeployedBy = "infrastructure/kubernetes/ingestion-service/" },
+    @{ Namespace = $WorkloadNamespace;      Deployment = $IngestionService;      DeployedBy = "the ingestion overlay for this environment under infrastructure/kubernetes/overlays/" },
     @{ Namespace = $WorkloadNamespace;      Deployment = $ProcessorService;      DeployedBy = "infrastructure/kubernetes/telemetry-processor/" },
     @{ Namespace = $WorkloadNamespace;      Deployment = $QueryService;          DeployedBy = "infrastructure/kubernetes/query-service/" }
 )
@@ -581,15 +592,14 @@ if ([string]::IsNullOrWhiteSpace($IngestionBaseUrl)) {
 $searchStartMicros = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 60000) * 1000
 
 $eventId = [Guid]::NewGuid().ToString()
-$tenantId = "observability-stack-validation"
 $deviceId = "stack-validation-device-$eventId"
-$messageKey = Get-TelemetryOrderingKey -TenantId $tenantId -DeviceId $deviceId
+$messageKey = Get-TelemetryOrderingKey -TenantId $TenantId -DeviceId $deviceId
 $requestBody = @{
     eventId   = $eventId
-    tenantId  = $tenantId
+    tenantId  = $TenantId
     eventType = "telemetry.reading"
     timestamp = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-    source    = "validate-observability-stack"
+    source    = $Source
     version   = "1.0"
     payload   = @{
         deviceId   = $deviceId
@@ -601,11 +611,16 @@ $requestBody = @{
     }
 } | ConvertTo-Json -Depth 5
 
+$ingestionHeaders = @{}
+if (-not [string]::IsNullOrWhiteSpace($IngestionToken)) {
+    $ingestionHeaders["Authorization"] = "Bearer $IngestionToken"
+}
+
 try {
     Invoke-RestMethod -Method Post -Uri "$IngestionBaseUrl/api/v1/events" `
-        -ContentType "application/json" -Body $requestBody -TimeoutSec 15 | Out-Null
+        -Headers $ingestionHeaders -ContentType "application/json" -Body $requestBody -TimeoutSec 15 | Out-Null
 } catch {
-    throw "Failed to POST the telemetry event to $IngestionBaseUrl. Every field of TelemetryIngestionRequestDto is required and a rejected body never reaches the instrumented path. $($_.Exception.Message)"
+    throw "Failed to POST the telemetry event to $IngestionBaseUrl. A 401 means production ingestion needs PULSESTREAM_INGESTION_TOKEN; a 403 means -TenantId and -Source do not match that token's credential. Otherwise, every field of TelemetryIngestionRequestDto is required and a rejected body never reaches the instrumented path. $($_.Exception.Message)"
 }
 Write-Host "[ok] generated one telemetry event (eventId: $eventId)"
 

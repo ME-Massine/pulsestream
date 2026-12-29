@@ -1,5 +1,15 @@
-# Validates that ingestion-service is reachable from outside the Kubernetes
-# cluster through the NodePort Service added in #145.
+# Validates how ingestion-service is exposed outside the Kubernetes cluster.
+#
+# There are two supported exposures, and the live Deployment decides which one is
+# checked. PULSESTREAM_INGESTION_SECURITY_ENABLED=true means production:
+#
+#   development  the unauthenticated HTTP NodePort added in #145 answers.
+#   production   the HTTPS route from #273 answers with a trusted certificate,
+#                rejects a request without a token, routes nothing but the write
+#                API, and the development NodePort is absent.
+#
+# Pass -Production for acceptance runs. It fails when security is off instead of
+# falling back to the development checks.
 #
 # The point of this script is that every HTTP request below is made from this
 # machine, not from inside the cluster. A check running in a pod would pass
@@ -8,7 +18,7 @@
 param(
     [string] $Namespace = "default",
     # The NodePort Service under test, from
-    # infrastructure/kubernetes/ingestion-service/service-nodeport.yaml.
+    # infrastructure/kubernetes/overlays/ingestion-development/service-nodeport.yaml.
     [string] $ServiceName = "ingestion-service-external",
     # Label selector of the workload behind it, as set in deployment.yaml.
     [string] $AppLabel = "ingestion-service",
@@ -19,7 +29,18 @@ param(
     [int] $ExpectedNodePort = 30081,
     [int] $ExpectedServicePort = 8081,
     [string] $ExpectedTargetPort = "http",
-    # Base URL of the cluster from outside, e.g. http://192.168.49.2:30081.
+    # Require the production exposure instead of detecting it.
+    [switch] $Production,
+    [string] $DeploymentName = "ingestion-service",
+    [string] $RouteName = "ingestion-https",
+    # Used by -IncludeIngestTest in production. The tenant and source must be the
+    # ones the token's credential is assigned. Prefer the environment variable,
+    # which keeps the token out of shell history.
+    [string] $IngestionToken = $env:PULSESTREAM_INGESTION_TOKEN,
+    [string] $TenantId = "factory_01",
+    [string] $Source = "validate-ingestion-external-access",
+    # Base URL of the cluster from outside, e.g. http://192.168.49.2:30081. In
+    # production it defaults to the hostname in the HTTPS route.
     # Left empty by default so the node address is discovered below; set it for
     # clusters whose nodes are not directly routable from the host (kind without
     # extraPortMappings, a remote cluster reached through a tunnel).
@@ -40,14 +61,141 @@ Import-Module (Join-Path $PSScriptRoot "lib\PulseStreamKubernetes.psm1") -Force
 $readinessPath = "/readyz"
 $ingestPath = "/api/v1/events"
 
-Write-Host "Validating external access to '$ServiceName' in namespace '$Namespace'..."
+# Matches the telemetry event example in docs/architecture/event-schema.md.
+function New-ProbeEvent {
+    return @{
+        eventId   = "evt_ext_probe_$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+        tenantId  = $TenantId
+        eventType = "telemetry.reading"
+        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        source    = $Source
+        version   = "1.0"
+        payload   = @{
+            deviceId   = "sensor_1042"
+            deviceType = "temperature-sensor"
+            metric     = "temperature"
+            value      = 28.4
+            unit       = "C"
+            location   = "zone-a"
+        }
+    } | ConvertTo-Json -Depth 5
+}
+
+# --- Exposure ----------------------------------------------------------------
+$deployment = Invoke-KubectlJsonChecked `
+    -KubectlArgs @("get", "deployment", $DeploymentName, "--namespace", $Namespace, "-o", "json") `
+    -ErrorContext "Deployment '$DeploymentName' was not found in namespace '$Namespace'"
+$securitySetting = @($deployment.spec.template.spec.containers |
+    Where-Object { $_.name -eq $AppLabel } |
+    ForEach-Object { $_.env } |
+    Where-Object { $_.name -eq "PULSESTREAM_INGESTION_SECURITY_ENABLED" } |
+    ForEach-Object { [string] $_.value })
+$secured = $securitySetting.Count -eq 1 -and $securitySetting[0] -eq "true"
+
+if ($Production -and -not $secured) {
+    throw "Deployment '$DeploymentName' in namespace '$Namespace' does not set PULSESTREAM_INGESTION_SECURITY_ENABLED to 'true', so it is not the production overlay. Keep the public route withdrawn and follow infrastructure/kubernetes/overlays/ingestion-production/README.md."
+}
+
+if ($secured) {
+    Write-Host "Validating production external access to '$DeploymentName' in namespace '$Namespace'..."
+
+    if ($IncludeIngestTest -and [string]::IsNullOrWhiteSpace($IngestionToken)) {
+        throw "-IncludeIngestTest needs PULSESTREAM_INGESTION_TOKEN in production, with the -TenantId and -Source its credential is assigned."
+    }
+
+    $nodePortService = Invoke-KubectlChecked `
+        -KubectlArgs @("get", "service", $ServiceName, "--namespace", $Namespace, "--ignore-not-found", "-o", "name") `
+        -ErrorContext "Could not check for Service '$ServiceName'"
+    Confirm-Condition `
+        -Condition ([string]::IsNullOrWhiteSpace($nodePortService)) `
+        -SuccessMessage "the development NodePort Service '$ServiceName' is absent" `
+        -FailureMessage "the development NodePort Service '$ServiceName' exists next to production ingestion and bypasses HTTPS. Delete it" `
+        -Permanent
+
+    if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+        $route = Invoke-KubectlJsonChecked `
+            -KubectlArgs @("get", "ingressroutes.traefik.io", $RouteName, "--namespace", $Namespace, "-o", "json") `
+            -ErrorContext "The HTTPS route '$RouteName' was not found in namespace '$Namespace'. It is withdrawn while writes are paused; follow the reopen steps in infrastructure/kubernetes/overlays/ingestion-production/README.md"
+        $hostMatch = [regex]::Match((@($route.spec.routes | ForEach-Object { $_.match }) -join " "), 'Host\(`([^`]+)`\)')
+        Confirm-Condition `
+            -Condition ($hostMatch.Success -and $hostMatch.Groups[1].Value -notlike "*.invalid") `
+            -SuccessMessage "the HTTPS route serves host $($hostMatch.Groups[1].Value)" `
+            -FailureMessage "the HTTPS route has no configured hostname (found '$($hostMatch.Groups[1].Value)')" `
+            -Permanent
+        $productionUrl = "https://$($hostMatch.Groups[1].Value)"
+    } else {
+        $productionUrl = $BaseUrl.TrimEnd("/")
+    }
+    Confirm-Condition `
+        -Condition ($productionUrl -match '^https://') `
+        -SuccessMessage "checking $productionUrl with certificate verification" `
+        -FailureMessage "production ingestion must be checked over https, not '$productionUrl'" `
+        -Permanent
+
+    # A certificate that is not trusted for this hostname fails the request before
+    # any status arrives, so receiving a 401 here also proves TLS. Statuses that
+    # mean the request got past authentication are not worth retrying.
+    Invoke-WithRetry -TimeoutSeconds $TimeoutSeconds -FailureMessage "$productionUrl$ingestPath did not reject an unauthenticated request with 401 over trusted TLS." -Operation {
+        $status = Invoke-HttpStatus -Uri "$productionUrl$ingestPath" -Method Post -Body "{}"
+        Confirm-Condition `
+            -Condition ($status -notin @(200, 202, 400)) `
+            -SuccessMessage "an unauthenticated POST does not reach the ingestion API" `
+            -FailureMessage "an unauthenticated POST to $productionUrl$ingestPath returned $status, so it got past producer authentication. Withdraw the route" `
+            -Permanent
+        Confirm-Condition `
+            -Condition ($status -eq 401) `
+            -SuccessMessage "an unauthenticated POST over trusted TLS returned 401" `
+            -FailureMessage "an unauthenticated POST to $productionUrl$ingestPath returned $status, not 401"
+    }
+
+    foreach ($privatePath in @($readinessPath, "/actuator/health", "/actuator/prometheus")) {
+        $status = Invoke-HttpStatus -Uri "$productionUrl$privatePath"
+        Confirm-Condition `
+            -Condition ($status -eq 404) `
+            -SuccessMessage "GET $privatePath is not routed" `
+            -FailureMessage "GET $productionUrl$privatePath returned $status, not 404. The public route must expose only POST $ingestPath" `
+            -Permanent
+    }
+
+    # Skipped for a custom port, where port 80 of the same host is something else.
+    $productionUri = [Uri] $productionUrl
+    if ($productionUri.IsDefaultPort) {
+        $plainStatus = $null
+        try {
+            $plainStatus = Invoke-HttpStatus -Uri "http://$($productionUri.Host)$ingestPath" -Method Post -Body "{}"
+        } catch {
+            # No response is the expected result: the gateway has no HTTP listener.
+            $plainStatus = $null
+        }
+        Confirm-Condition `
+            -Condition ($null -eq $plainStatus) `
+            -SuccessMessage "plain HTTP on port 80 does not answer" `
+            -FailureMessage "http://$($productionUri.Host)$ingestPath answered with $plainStatus. Clients could send bearer tokens without TLS" `
+            -Permanent
+    }
+
+    if ($IncludeIngestTest) {
+        $acceptedStatus = Invoke-HttpStatus -Uri "$productionUrl$ingestPath" -Method Post -Body (New-ProbeEvent) `
+            -Headers @{ Authorization = "Bearer $IngestionToken" }
+        Confirm-Condition `
+            -Condition ($acceptedStatus -eq 202) `
+            -SuccessMessage "an authorized event returned 202" `
+            -FailureMessage "an authorized event returned $acceptedStatus, not 202. A 403 means -TenantId and -Source do not match the token's credential" `
+            -Permanent
+    }
+
+    Write-Host "[ok] production ingestion external access validation completed against $productionUrl."
+    return
+}
+
+Write-Host "Validating development external access to '$ServiceName' in namespace '$Namespace'..."
 
 # --- Service shape -----------------------------------------------------------
 # Read once as JSON: the type, the port mapping, and the selector are all
 # asserted, and three jsonpath reads would race a Service edited between calls.
 $serviceJson = Invoke-KubectlChecked `
     -KubectlArgs @("get", "service", $ServiceName, "--namespace", $Namespace, "-o", "json") `
-    -ErrorContext "Service '$ServiceName' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/ingestion-service/"
+    -ErrorContext "Service '$ServiceName' was not found in namespace '$Namespace', and Deployment '$DeploymentName' does not enforce producer security. For production, follow infrastructure/kubernetes/overlays/ingestion-production/README.md. Only on a private development cluster, apply the ingestion-development overlay: it serves unauthenticated HTTP."
 
 $service = $serviceJson | ConvertFrom-Json
 
@@ -190,32 +338,14 @@ Confirm-Condition `
     -Permanent
 
 if ($IncludeIngestTest) {
-    # Matches the telemetry event example in docs/architecture/event-schema.md.
     # This publishes a record to telemetry.events.raw, which is why it is opt-in.
-    $event = @{
-        eventId   = "evt_ext_probe_$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-        tenantId  = "factory_01"
-        eventType = "telemetry.reading"
-        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        source    = "validate-ingestion-external-access"
-        version   = "1.0"
-        payload   = @{
-            deviceId   = "sensor_1042"
-            deviceType = "temperature-sensor"
-            metric     = "temperature"
-            value      = 28.4
-            unit       = "C"
-            location   = "zone-a"
-        }
-    } | ConvertTo-Json -Depth 5
-
     # Read through the same helper as the check above, so a rejected event
     # reports the status it actually returned instead of aborting on the
     # exception Invoke-WebRequest raises for a non-2xx response.
     $acceptedStatus = Invoke-HttpStatus `
         -Uri "$baseUrl$ingestPath" `
         -Method Post `
-        -Body $event `
+        -Body (New-ProbeEvent) `
         -ContentType "application/json"
 
     Confirm-Condition `

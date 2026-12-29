@@ -57,7 +57,20 @@ Confirm-PrometheusScrapeConfig -Config $script:Config
 # annotation-driven discovery) that survives unless each key is disabled in the
 # values file, so an enabled default would show up here as an extra job.
 $renderedJobs = @($script:Config.scrape_configs | ForEach-Object { $_.job_name })
-$expectedJobs = @(Get-PrometheusSelfJobName) + @(Get-PrometheusServiceJobNames) + @("kafka-exporter")
+$expectedJobs = @(Get-PrometheusSelfJobName) + @(Get-PrometheusServiceJobNames) + @("ingestion-edge", "kafka-exporter")
+$duplicates = @($renderedJobs | Group-Object -CaseSensitive | Where-Object Count -GT 1 | ForEach-Object Name)
+if ($duplicates.Count -gt 0) {
+    throw "The values file enables duplicate scrape jobs: $($duplicates -join ', ')."
+}
+$edge = $script:Config.scrape_configs | Where-Object job_name -EQ "ingestion-edge"
+$discovery = @($edge.kubernetes_sd_configs)
+$edgeKeep = @($edge.relabel_configs | Where-Object action -EQ "keep")
+if ($discovery.Count -ne 1 -or $discovery[0].role -ne "pod" -or
+    @($discovery[0].namespaces.names).Count -ne 1 -or $discovery[0].namespaces.names[0] -ne "ingress-system" -or
+    $edgeKeep.Count -ne 1 -or $edgeKeep[0].regex -ne "ingestion-edge-ingress-system;metrics" -or
+    ($edgeKeep[0].source_labels -join ";") -ne "__meta_kubernetes_pod_label_app_kubernetes_io_instance;__meta_kubernetes_pod_container_port_name") {
+    throw "The ingestion-edge job must scrape only the private metrics ports of the dedicated Traefik release."
+}
 
 $unexpected = @($renderedJobs | Where-Object { $expectedJobs -notcontains $_ })
 if ($unexpected.Count -gt 0) {

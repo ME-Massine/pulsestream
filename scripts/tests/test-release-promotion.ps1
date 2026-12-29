@@ -485,6 +485,7 @@ $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("pulsestream-promote-" +
 
 $promote = (Resolve-Path (Join-Path $PSScriptRoot "..\promote-release-manifests.ps1")).Path
 $validate = (Resolve-Path (Join-Path $PSScriptRoot "..\validate-release-manifests.ps1")).Path
+$pin = (Resolve-Path (Join-Path $PSScriptRoot "..\pin-production-ingestion-image.ps1")).Path
 
 # Both scripts are run in-process rather than through a new pwsh, so this test
 # exercises whichever edition is running it - the promotion path has to behave
@@ -700,6 +701,8 @@ try {
     foreach ($service in $services) {
         Copy-Item -Path (Join-Path $repoRoot "infrastructure\kubernetes\$service") -Destination (Join-Path $scratch $service) -Recurse -Force
     }
+    New-Item -ItemType Directory -Path (Join-Path $scratch "overlays") -Force | Out-Null
+    Copy-Item -Path (Join-Path $repoRoot "infrastructure\kubernetes\overlays\ingestion-production") -Destination (Join-Path $scratch "overlays\ingestion-production") -Recurse -Force
 
     # A commit that exists, so the notes step has a real range to read.
     $head = (& git -C $repoRoot rev-parse HEAD).Trim()
@@ -731,6 +734,31 @@ try {
     $accepted = Invoke-Script -Path $validate -Argument @{ ManifestRoot = $scratch }
     Assert-True -What "the CI validator accepts a freshly promoted manifest set" -Condition $accepted.Ok
     if (-not $accepted.Ok) { Write-Host "       $($accepted.Message)" }
+
+    # Production ingestion runs the overlay's image, not the base Deployment's.
+    $production = @{ ManifestRoot = $scratch; RequireProductionImage = $true }
+    $overlayFile = Join-Path $scratch "overlays\ingestion-production\Kustomization"
+
+    $unpinned = Invoke-Script -Path $validate -Argument $production
+    Assert-True -What "a production check rejects the unpinned overlay" -Condition (-not $unpinned.Ok -and $unpinned.Message -match "not pinned")
+
+    $pinned = Invoke-Script -Path $pin -Argument @{ ManifestRoot = $scratch; ReleaseVersion = "v0.7.0-rc.1" }
+    Assert-True -What "pinning production ingestion from the release lock passes the production check" -Condition $pinned.Ok
+    if (-not $pinned.Ok) { Write-Host "       $($pinned.Message)" }
+    Assert-True -What "the overlay carries the promoted ingestion digest" -Condition ((Get-Content -LiteralPath $overlayFile -Raw) -match [regex]::Escape("@$digestA"))
+
+    Set-ManifestImageReference -Path $overlayFile -Repository "$registry/ingestion-service" `
+        -NewReference "$registry/ingestion-service:v0.6.0@$digestB" | Out-Null
+    $stale = Invoke-Script -Path $validate -Argument @{ ManifestRoot = $scratch }
+    Assert-True -What "the validator rejects a production overlay left on another release" -Condition (-not $stale.Ok)
+
+    Set-ManifestImageReference -Path $overlayFile -Repository "$registry/ingestion-service" `
+        -NewReference "mirror.example/ingestion-service@$digestA" | Out-Null
+    $foreign = Invoke-Script -Path $validate -Argument @{ ManifestRoot = $scratch }
+    Assert-True -What "the validator rejects production ingestion from another repository" -Condition (-not $foreign.Ok -and $foreign.Message -match "expected '$([regex]::Escape($registry))/ingestion-service'")
+
+    $repinned = Invoke-Script -Path $pin -Argument @{ ManifestRoot = $scratch; ReleaseVersion = "v0.7.0-rc.1" }
+    Assert-True -What "an overlay pinned elsewhere can be repinned" -Condition $repinned.Ok
 
     # Now the failure the check exists for: one service left on a digest this
     # release did not promote, while the lock says otherwise.

@@ -28,6 +28,12 @@
 #
 #   pwsh -File scripts/validate-autoscaling-behavior.ps1
 #   pwsh -File scripts/validate-autoscaling-behavior.ps1 -Service telemetry-processor
+#
+# INGESTION LOAD NEEDS THE DEVELOPMENT OVERLAY OR A RAISED QUOTA. The production
+# default of 60 events per producer per minute turns nearly all of this load into
+# 429 responses, which cannot move the HPA. For an authenticated staging cluster,
+# raise PULSESTREAM_INGESTION_SECURITY_RATELIMIT on the Deployment, set
+# PULSESTREAM_INGESTION_TOKEN, and pass that credential's -TenantId and -Source.
 [CmdletBinding()]
 param(
     [string] $Namespace = "default",
@@ -71,7 +77,13 @@ param(
     [string] $KafkaLoadImage = "quay.io/strimzi/kafka:1.1.0-kafka-4.3.0",
     [string] $KafkaClusterName = "pulsestream",
     [int] $BootstrapPort = 9092,
-    [string] $RawTopic = "telemetry.events.raw"
+    [string] $RawTopic = "telemetry.events.raw",
+    # Used by the ingestion load only; the telemetry-processor load goes straight
+    # to Kafka. The values are placed inside JSON inside a shell script, hence the
+    # restricted character set.
+    [string] $IngestionToken = $env:PULSESTREAM_INGESTION_TOKEN,
+    [ValidatePattern('^[A-Za-z0-9._:-]+$')] [string] $TenantId = "autoscaling_validation",
+    [ValidatePattern('^[A-Za-z0-9._:-]+$')] [string] $Source = "validate-autoscaling-behavior"
 )
 
 $ErrorActionPreference = "Stop"
@@ -116,8 +128,17 @@ $effectiveLoadPodCount = if ($LoadPodCount -gt 0) { $LoadPodCount } else { 1 }
 # a separate reporter prints its size every 5 seconds. Per-loop counters would
 # be 16 independent sequences interleaved in one log, and the sampler could not
 # tell a rising counter from a slower loop's older one.
+#
+# The token is not rendered into this template: the command is stored in the pod
+# spec, which anyone who can read pods can decode. It is written into the running
+# pod instead, and the loops wait for it.
 $httpLoadTemplate = @'
 set -u
+set --
+if [ "{{AUTHENTICATED}}" = "true" ]; then
+  until [ -s /tmp/pulsestream-ingestion-auth ]; do sleep 1; done
+  set -- -H @/tmp/pulsestream-ingestion-auth
+fi
 counter=/tmp/pulsestream-load-successes
 : > $counter
 n=0
@@ -127,9 +148,9 @@ while [ $n -lt {{CONCURRENCY}} ]; do
     i=0
     while true; do
       i=$((i+1))
-      if curl -fsS -o /dev/null -m 5 -X POST "http://{{TARGET}}:{{PORT}}/api/v1/events" \
+      if curl "$@" -fsS -o /dev/null -m 5 -X POST "http://{{TARGET}}:{{PORT}}/api/v1/events" \
         -H 'Content-Type: application/json' \
-        -d "{\"eventId\":\"evt_{{RUN}}_{{POD}}_${n}_${i}\",\"tenantId\":\"autoscaling_validation\",\"eventType\":\"telemetry.reading\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"source\":\"validate-autoscaling-behavior\",\"version\":\"1.0\",\"payload\":{\"deviceId\":\"load-{{RUN}}-{{POD}}-${n}\",\"deviceType\":\"temperature-sensor\",\"metric\":\"temperature\",\"value\":21.5,\"unit\":\"celsius\",\"location\":\"validation-lab\"}}" 2>/dev/null; then
+        -d "{\"eventId\":\"evt_{{RUN}}_{{POD}}_${n}_${i}\",\"tenantId\":\"{{TENANT}}\",\"eventType\":\"telemetry.reading\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"source\":\"{{SOURCE}}\",\"version\":\"1.0\",\"payload\":{\"deviceId\":\"load-{{RUN}}-{{POD}}-${n}\",\"deviceType\":\"temperature-sensor\",\"metric\":\"temperature\",\"value\":21.5,\"unit\":\"celsius\",\"location\":\"validation-lab\"}}" 2>/dev/null; then
         printf '.' >> $counter
       else
         sleep 1
@@ -493,7 +514,25 @@ Confirm-Condition `
 
 $hpaJson = Invoke-KubectlJsonChecked `
         -KubectlArgs @("get", "hpa", $Service, "--namespace", $Namespace, "-o", "json") `
-        -ErrorContext "HorizontalPodAutoscaler '$Service' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/$Service/"
+        -ErrorContext "HorizontalPodAutoscaler '$Service' was not found in namespace '$Namespace'. $(if ($Service -eq 'ingestion-service') { 'Apply the ingestion overlay for this environment under infrastructure/kubernetes/overlays/, never the base directory.' } else { "Apply infrastructure/kubernetes/$Service/" })"
+
+$authenticatedLoad = $Service -eq "ingestion-service" -and -not [string]::IsNullOrWhiteSpace($IngestionToken)
+if ($Service -eq "ingestion-service") {
+    $ingestionDeployment = Invoke-KubectlJsonChecked `
+        -KubectlArgs @("get", "deployment", $Service, "--namespace", $Namespace, "-o", "json") `
+        -ErrorContext "Deployment '$Service' was not found in namespace '$Namespace'"
+    $ingestionEnv = @{}
+    foreach ($variable in @($ingestionDeployment.spec.template.spec.containers | ForEach-Object { $_.env } | Where-Object { $_ })) {
+        $ingestionEnv[$variable.name] = [string] $variable.value
+    }
+    if ($ingestionEnv["PULSESTREAM_INGESTION_SECURITY_ENABLED"] -eq "true") {
+        Confirm-Condition `
+            -Condition ($authenticatedLoad -and -not [string]::IsNullOrWhiteSpace($ingestionEnv["PULSESTREAM_INGESTION_SECURITY_RATELIMIT"])) `
+            -SuccessMessage "ingestion requires credentials: a token was supplied and the quota is set to $($ingestionEnv['PULSESTREAM_INGESTION_SECURITY_RATELIMIT']) per window" `
+            -FailureMessage "this Deployment enforces producer credentials and quotas, so the load would be rejected and could not move the HPA. Use the development overlay, or set PULSESTREAM_INGESTION_TOKEN and raise PULSESTREAM_INGESTION_SECURITY_RATELIMIT on a staging Deployment" `
+            -Permanent
+    }
+}
 
 $script:hpaUid = [string] $hpaJson.metadata.uid
 if ([string]::IsNullOrWhiteSpace($script:hpaUid)) {
@@ -592,6 +631,9 @@ try {
             TARGET      = $Service
             PORT        = 8081
             RUN         = $runId
+            TENANT      = $TenantId
+            SOURCE      = $Source
+            AUTHENTICATED = $authenticatedLoad.ToString().ToLowerInvariant()
         }
     } else {
         $loadImage = $KafkaLoadImage
@@ -635,6 +677,9 @@ try {
             -Command $loadCommand `
             -Shell $loadShell
         Confirm-AutoscalingLoadPodRunning -Namespace $Namespace -PodName $loadPodName
+        if ($authenticatedLoad) {
+            Send-AutoscalingLoadPodToken -Namespace $Namespace -PodName $loadPodName -Token $IngestionToken
+        }
         $loadPodNames += $loadPodName
     }
     Start-Sleep -Seconds ([math]::Min(15, $SampleIntervalSeconds))

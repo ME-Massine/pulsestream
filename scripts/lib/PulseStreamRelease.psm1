@@ -236,6 +236,39 @@ function Get-ManifestImageReference {
 #
 # Matching is by repository, not by position: a manifest that gained a sidecar
 # must not have the sidecar's image rewritten to the service's digest.
+# The image that production ingestion runs. It comes from the overlay, which
+# overrides the base Deployment, so reading *deployment*.yaml never sees it.
+# Rendered with kubectl, which needs no cluster, so the answer is what an apply
+# would send. IsConfigured is false while the committed placeholder is in place.
+function Get-ProductionIngestionImage {
+    param([Parameter(Mandatory)] [string] $OverlayPath)
+
+    $rendered = @(& kubectl kustomize $OverlayPath)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not render the production ingestion overlay at '$OverlayPath'."
+    }
+
+    $deployments = @(($rendered -join "`n") -split '(?m)^---\s*$' | Where-Object { $_ -match '(?m)^kind: Deployment\s*$' })
+    if ($deployments.Count -ne 1) {
+        throw "Expected one Deployment in the production ingestion overlay, found $($deployments.Count)."
+    }
+
+    $deployment = ConvertFrom-KubernetesYaml -Text $deployments[0]
+    $containers = @($deployment.spec.template.spec.containers | Where-Object { $_.name -eq "ingestion-service" })
+    if ($containers.Count -ne 1) {
+        throw "Expected one ingestion-service container in the production ingestion overlay, found $($containers.Count)."
+    }
+
+    $image = ConvertFrom-ImageReference -Reference ([string] $containers[0].image)
+    return [pscustomobject]@{
+        File         = $OverlayPath
+        Workload     = $deployment.metadata.name
+        Container    = $containers[0].name
+        Image        = $image
+        IsConfigured = $image.Registry -ne "deployment-required.invalid"
+    }
+}
+
 function Set-ManifestImageReference {
     param(
         [Parameter(Mandatory)] [string] $Path,
@@ -777,5 +810,5 @@ function Format-ReleaseNoteItem {
 }
 
 Export-ModuleMember -Function ConvertFrom-ImageReference, ConvertTo-ImageReference, Test-SemanticVersionTag,
-    Get-SourceCommitTag, Get-ManifestImageReference, Set-ManifestImageReference, Test-SourceCommitDigestMap,
+    Get-SourceCommitTag, Get-ManifestImageReference, Get-ProductionIngestionImage, Set-ManifestImageReference, Test-SourceCommitDigestMap,
     Assert-PromotedDigest, Test-PromotionGate, New-ReleaseLock, Test-ReleaseManifestConsistency, New-ReleaseNotes

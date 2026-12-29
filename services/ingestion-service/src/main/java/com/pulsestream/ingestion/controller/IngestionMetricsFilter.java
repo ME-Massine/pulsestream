@@ -7,10 +7,14 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+// Runs outside the security filter, whose default order is LOWEST_PRECEDENCE, so requests it rejects are counted.
 @Component
+@Order(Ordered.LOWEST_PRECEDENCE - 1)
 public class IngestionMetricsFilter extends OncePerRequestFilter {
     private final Counter accepted;
     private final Counter rejected;
@@ -32,7 +36,7 @@ public class IngestionMetricsFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         return !"POST".equals(request.getMethod())
-                || !(request.getContextPath() + "/api/v1/events").equals(request.getRequestURI());
+                || !(request.getContextPath() + TelemetryController.PATH).equals(request.getRequestURI());
     }
 
     @Override

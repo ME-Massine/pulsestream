@@ -101,11 +101,14 @@ function Invoke-KubectlJsonChecked {
 function Get-ReadyPodNames {
     param(
         [Parameter(Mandatory)] [string] $Namespace,
-        [Parameter(Mandatory)] [string] $AppName
+        [Parameter(Mandatory)] [string] $AppName,
+        [string] $Instance
     )
 
+    $selector = "app.kubernetes.io/name=$AppName"
+    if ($Instance) { $selector += ",app.kubernetes.io/instance=$Instance" }
     $pods = Invoke-KubectlJsonChecked `
-        -KubectlArgs @("get", "pods", "--namespace", $Namespace, "-l", "app.kubernetes.io/name=$AppName", "-o", "json") `
+        -KubectlArgs @("get", "pods", "--namespace", $Namespace, "-l", $selector, "-o", "json") `
         -ErrorContext "Could not list '$AppName' pods in namespace '$Namespace'"
 
     return @($pods.items | Where-Object {

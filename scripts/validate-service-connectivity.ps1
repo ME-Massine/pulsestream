@@ -51,6 +51,10 @@ param(
     # The ingress and Kafka legs are delegated to their own validators (below).
     # Skip either when it is being run on its own, to avoid a redundant pass.
     [switch] $SkipIngress,
+    # The ingress leg follows the live Deployment: the HTTPS route when it enforces
+    # producer security, otherwise the development NodePort. Pass this to require
+    # the production exposure.
+    [switch] $Production,
     [switch] $SkipKafka,
     # Opt out of the database leg entirely (endpoint + live probe). Only for
     # environments where Postgres is deliberately not deployed; such a run is
@@ -94,7 +98,7 @@ Write-Host "[ok] Connected to Kubernetes context '$currentContext' (namespace: $
 foreach ($target in $serviceTargets) {
     $serviceJson = Invoke-KubectlChecked `
         -KubectlArgs @("get", "service", $target.Name, "--namespace", $Namespace, "-o", "json") `
-        -ErrorContext "Service '$($target.Name)' was not found in namespace '$Namespace'. Apply infrastructure/kubernetes/$($target.Name)/"
+        -ErrorContext "Service '$($target.Name)' was not found in namespace '$Namespace'. $(if ($target.Name -eq 'ingestion-service') { 'Apply the ingestion overlay for this environment under infrastructure/kubernetes/overlays/, never the base directory.' } else { "Apply infrastructure/kubernetes/$($target.Name)/" })"
 
     $service = $serviceJson | ConvertFrom-Json
 
@@ -314,14 +318,16 @@ if ($SkipDatabase) {
 #    the overall exit code reflects every leg, not just the internal checks.
 $delegatedLegs = @(
     [pscustomobject]@{
-        Name   = "External ingress to ingestion-service (#145)"
+        Name   = "External ingress to ingestion-service (#145, #273)"
         Script = "validate-ingestion-external-access.ps1"
         Skip   = [bool] $SkipIngress
+        Extra  = @{ Production = $Production }
     }
     [pscustomobject]@{
         Name   = "Kafka connectivity from services (#142)"
         Script = "validate-kafka-broker-health.ps1"
         Skip   = [bool] $SkipKafka
+        Extra  = @{}
     }
 )
 
@@ -341,7 +347,8 @@ foreach ($leg in $delegatedLegs) {
     }
 
     Write-Host "--- Delegating '$($leg.Name)' to $($leg.Script) ---"
-    & (Join-Path $PSScriptRoot $leg.Script) -Namespace $Namespace -TimeoutSeconds $TimeoutSeconds
+    $extra = $leg.Extra
+    & (Join-Path $PSScriptRoot $leg.Script) -Namespace $Namespace -TimeoutSeconds $TimeoutSeconds @extra
     Write-Host "[ok] '$($leg.Name)' validated by $($leg.Script)"
     $covered.Add($leg.Name)
 }
