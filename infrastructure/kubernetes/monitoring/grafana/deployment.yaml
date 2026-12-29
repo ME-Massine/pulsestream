@@ -49,7 +49,7 @@ spec:
         - name: grafana
           # Official multi-architecture image pinned to the manifest-list digest.
           # The readable tag and immutable digest must be updated together.
-          image: grafana/grafana:13.1.3@sha256:ab5cb380e3ff3172d6c8bd2e7cfd31cce977d2881b260e1f5bc089bf0b759b43
+          image: grafana/grafana:13.1.13@sha256:b70c572c5b5b7459672882971ad23481f4c35b4992332be77d1558858ef12645
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
