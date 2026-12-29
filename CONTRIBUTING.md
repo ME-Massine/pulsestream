@@ -69,9 +69,9 @@ The workflow runs these checks:
 
 ### Running the checks locally
 
-Use JDK 25 for service builds. Unix wrapper bootstrap also requires `unzip`:
-the distributions are pinned to ZIP checksums, so the wrapper's tarball fallback
-cannot pass that checksum when `unzip` is missing.
+Use JDK 25 for service builds. The Maven wrapper compiles its installer the first
+time it downloads Maven, so that run needs a full JDK (`javac`), not only a JRE.
+The download is verified against the pinned ZIP checksum.
 
 ```bash
 # Compile, test, package, report coverage, and enforce the baseline
