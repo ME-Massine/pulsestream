@@ -304,6 +304,8 @@ Use this flow to validate that `Prometheus` can scrape `ingestion-service` metri
    .\mvnw.cmd spring-boot:run
    ```
 
+   This turns producer security off for local use. To start the service any other way, such as from an IDE or its container image, set `PULSESTREAM_INGESTION_SECURITY_ENABLED=false`.
+
 3. Run the validation script from the repository root after the service is listening on port `8081`:
 
    ```powershell

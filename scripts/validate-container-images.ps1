@@ -61,7 +61,12 @@ $serviceConfig = @{
         MainHostPort       = 19081
         ManagementPort     = 8081
         ManagementHostPort = 19081
-        Env                = @{ PULSESTREAM_OTEL_TRACES_EXPORTER = "none" }
+        Env                = @{
+            PULSESTREAM_OTEL_TRACES_EXPORTER       = "none"
+            # The service requires producer security by default, which needs Redis
+            # and a credential file. This checks startup and health only.
+            PULSESTREAM_INGESTION_SECURITY_ENABLED = "false"
+        }
     }
     "telemetry-processor" = @{
         MainPort           = 8082

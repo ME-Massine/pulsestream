@@ -4,7 +4,13 @@ Traefik Proxy 3.8.0 (Helm chart 43.0.0) terminates TLS and forwards one exact HT
 
 ## Pin the production image
 
-In the deployment checkout, replace the `image:` value in [the production overlay](Kustomization) with the reviewed ingestion image pinned by digest, such as `ghcr.io/me-massine/pulsestream/ingestion-service@sha256:<digest>`. Use the ingestion digest from the intended authentication-capable release's `images.lock.json`. Update this override for each upgrade or rollback and inspect the image in the rendered Deployment with `kubectl kustomize infrastructure/kubernetes/overlays/ingestion-production` before applying it.
+In the deployment checkout, pin [the production overlay](Kustomization) to the intended authentication-capable release:
+
+```sh
+pwsh -File scripts/pin-production-ingestion-image.ps1 -ReleaseVersion <version>
+```
+
+The script copies the ingestion image from that release's `images.lock.json` into the overlay, then checks every platform image against the same lock. Do not apply the overlay if it fails. Run it for each upgrade or rollback and inspect the image in the rendered Deployment with `kubectl kustomize infrastructure/kubernetes/overlays/ingestion-production` before applying it.
 
 The committed override uses a reserved `.invalid` registry. Until a reviewed digest is supplied, Kubernetes cannot pull an ingestion image from this overlay.
 
@@ -55,7 +61,7 @@ Set the client base URL to `https://<ingestion-host>` and keep certificate verif
 | 413 | The body exceeds 65,536 bytes, including when streamed. |
 | 415 | Unsupported content encoding or media type. |
 | 429 | Producer quota exhausted. Wait at least the number of seconds in `Retry-After`. |
-| 503 | Quota decision or Kafka publishing is unavailable. Retry with backoff. |
+| 503 | Quota decision or Kafka publishing is unavailable. Retry with backoff. During a Kafka outage this can take 10 to 20 seconds. |
 
 Clients that decline JSON receive the same status and headers with an empty body for producer authorization and quota rejections.
 
@@ -175,11 +181,13 @@ producers paused.
 
 Check `Certificate/ingestion-tls` readiness and expiry, and verify on renewal that the live hostname presents the renewed certificate. Traefik watches the TLS Secret. For a controlled reissue, use `cmctl -n "$WORKLOAD_NAMESPACE" renew ingestion-tls`, wait for a new Certificate revision, and compare the publicly served certificate serial and expiry.
 
-In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`. Use Traefik's router request counter grouped by `code` for edge responses, including 413s. The ingestion service counts every rejection and emits at most one audit log per rejection reason per minute per replica. Each emitted log includes the reason, status, and a trace ID when available. The dedicated Traefik gateway omits `401` access log entries. Monitor those responses in the gateway's router counters and the application's rejection counters and sampled audit logs. Traefik JSON access logs include status and router while omitting request headers and paths.
+In Prometheus, use `pulsestream_ingestion_rejections_total` grouped by `reason`. Use Traefik's router request counter grouped by `code` for edge responses, including 413s. The ingestion service counts every rejection and emits at most one audit log per rejection reason and producer per minute per replica. Each emitted log includes the reason, status, and a trace ID when available. Once a caller is authenticated, it also names the tenant and source assigned to the credential, not the values claimed in the request. For a suspected compromise, use those to find the registry entries to revoke. Overlapping credentials for one producer share them, so revoke every digest listed for that producer. The dedicated Traefik gateway omits `401` access log entries. Monitor those responses in the gateway's router counters and the application's rejection counters and sampled audit logs. Traefik JSON access logs include status and router while omitting request headers and paths.
 
 ## Validate the deployment
 
-Run `scripts/validate-network-policies.ps1 -Namespace <workload-namespace> -RedisCidr <configured-private-redis-cidr>` and `scripts/validate-prometheus-kubernetes.ps1 -WorkloadNamespace <workload-namespace>` with the production gateway deployed. Use an isolated Kafka deployment or isolated raw and DLQ topics and a dedicated validation producer. Record the Kubernetes/CNI, Traefik, cert-manager, Redis and candidate image versions and the image digest, plus the results below.
+`scripts/validate-observability-stack.ps1` and `scripts/validate-distributed-tracing.ps1` post one event each. Set `PULSESTREAM_INGESTION_TOKEN` to a validation producer's token and pass its `-TenantId` and `-Source`. Do not run `scripts/validate-autoscaling-behavior.ps1` for ingestion in production: the producer quota rejects its load. Use the development overlay, or a staging Deployment with `PULSESTREAM_INGESTION_SECURITY_RATELIMIT` raised.
+
+Run `scripts/validate-network-policies.ps1 -Namespace <workload-namespace> -RedisCidr <configured-private-redis-cidr>` and `scripts/validate-prometheus-kubernetes.ps1 -WorkloadNamespace <workload-namespace>` with the production gateway deployed. After the route is open, run `scripts/validate-ingestion-external-access.ps1 -Production -Namespace <workload-namespace>` from outside the cluster. It checks trusted TLS, 401 without a token, that health, metrics and port 80 are not exposed, and that the development NodePort is absent. Add `-IncludeIngestTest` with a validation producer's token, tenant and source to publish one event. Use an isolated Kafka deployment or isolated raw and DLQ topics and a dedicated validation producer. Record the Kubernetes/CNI, Traefik, cert-manager, Redis and candidate image versions and the image digest, plus the results below.
 
 - From outside the cluster, verify trusted TLS and hostname, port 80 closed and port 30081 unused. Verify GET health/metrics and POST to any other path are unrouted. Verify a cross-namespace pod outside the allowlist cannot reach the backend, and verify the deployment probes and Prometheus targets stay healthy.
 - Capture latest Kafka offsets on **both** raw and DLQ topics using `kafka-get-offsets.sh --bootstrap-server <broker> --topic <topic> --time latest`. Try absent and invalid tokens, tenant and source mismatches, malformed JSON, an oversized fixed-length body, and an oversized streamed body. Check for 401, 403, 400 and 413. Repeat the unauthenticated probe inside the cluster against the ClusterIP. Confirm both topic offsets stay identical and confirm the expected audit categories without token or body material.

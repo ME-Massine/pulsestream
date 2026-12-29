@@ -49,22 +49,34 @@ The preceding PR head failed the telemetry-processor CodeQL job during Maven dow
 
 The quota now counts authenticated malformed and unauthorized requests that reach the application. Use a fresh window for the 60-valid-request deployment check. Target-environment acceptance remains pending; attach the load-balancer, public ACME and NetworkPolicy results before sign-off.
 
+### Second review round
+
+- **Fail closed.** Producer security is on unless `PULSESTREAM_INGESTION_SECURITY_ENABLED` is `false`. Only the development overlay, `spring-boot:run` and the container image check set that. Other local starts, such as from an IDE, must set it.
+- **Rollback.** The full-rollback block saves the site settings outside the checkout, reapplies them to the restored release and stops before any apply if a step fails.
+- **Release check.** `scripts/pin-production-ingestion-image.ps1` pins the production overlay from a release lock. `validate-release-manifests.ps1` checks the rendered overlay once it is pinned, and `-RequireProductionImage` rejects the placeholder.
+- **Metrics.** `pulsestream_ingestion_requests_total` and the `/api/v1/events` series of `http_server_requests` now include 401, 429 and 503 responses from the security filter.
+- **Kafka outage.** `max.block.ms` follows the publish timeout on both producers. The raw and DLQ attempts together take at most 20 seconds with the default timeout.
+- **Audit logs.** Authenticated rejections name the credential's tenant and source and are limited per reason and producer.
+- **Live scripts.** The observability, tracing and autoscaling scripts accept a token, tenant and source. The ingestion autoscaling run refuses a secured Deployment without a token and a configured quota.
+
+- **External access check.** `validate-ingestion-external-access.ps1` checks the HTTPS route when the live Deployment enforces producer security, and the development NodePort otherwise. `-Production` refuses an unsecured Deployment. `validate-service-connectivity.ps1` uses it, so it no longer fails on a secured cluster or suggests the development overlay there.
+
+Ingestion Maven `verify` passed 52 tests and the coverage gates on JDK 25. All 20 offline test files passed on PowerShell 7 and on Windows PowerShell 5.1. The documented rollback block passed in a disposable clone with `kubectl apply` stubbed. A locally built image without the security setting exited at startup, and with Kafka unreachable it returned 503 in about 10 seconds. The authenticated paths of the live scripts have not run against a cluster.
+
 ## Developer Git commands
 
 ```powershell
 git status --short --branch
 git diff --check
-git add docs/architecture/release-and-promotion.md docs/implementation/issue-273-handoff.md infrastructure/kubernetes/overlays/ingestion-production/README.md infrastructure/kubernetes/overlays/ingestion-production/traefik-values.yaml
-git add services/ingestion-service/src/main/java/com/pulsestream/ingestion/exception/GlobalExceptionHandler.java services/ingestion-service/src/main/java/com/pulsestream/ingestion/security/IngestionRejection.java services/ingestion-service/src/main/java/com/pulsestream/ingestion/security/IngestionSecurityAudit.java
-git add services/ingestion-service/src/test/java/com/pulsestream/ingestion/security/IngestionSecurityAuditTest.java services/ingestion-service/src/test/java/com/pulsestream/ingestion/security/SecureIngestionHttpTest.java
+git add docs infrastructure scripts services/ingestion-service
 git diff --cached --stat
-git commit -m "fix(ingestion): harden production cutover and rejection handling"
+git commit -m "fix(ingestion): fail closed and protect production rollbacks"
 git push origin feature/273-secure-external-ingestion
 ```
 
 PR review update:
 
-> The production runbook uses the confirmed workload namespace throughout. Producers stay paused until Traefik serves the expected certificate and an HTTPS canary succeeds. Producer authorization and quota rejections retain their status and headers when clients decline JSON. Application counters remain exact, audit logs are bounded per reason, and the dedicated gateway records 401s in metrics. Hosted CI, target acceptance, and joint review remain pending.
+> Ingestion now requires producer security unless it is explicitly disabled, so applying the base manifests cannot expose an unauthenticated API. The rollback procedure carries the site settings across, and a script pins the production image from the release lock and checks it. Boundary rejections appear in the request metrics, a Kafka outage returns 503 within the gateway limit, and audit logs name the producer. Live validation scripts accept a token, tenant and source. Hosted CI, target acceptance, and joint review remain pending.
 
 ## Draft PR body
 
@@ -82,7 +94,7 @@ PR review update:
 >
 > ## Changes
 >
-> Production requires a DNS hostname, a ready TLS certificate, private TLS Redis, and a producer credential Secret. Clients migrate to HTTPS and send bearer credentials. Cutover removes the legacy NodePort. Shared files include ingestion and NetworkPolicy manifests, monitoring, CI validation, and deployment and client documentation.
+> Producer security is on by default. Local starts outside `spring-boot:run` must set `PULSESTREAM_INGESTION_SECURITY_ENABLED=false`. Production requires a DNS hostname, a ready TLS certificate, private TLS Redis, and a producer credential Secret. Clients migrate to HTTPS and send bearer credentials. Cutover removes the legacy NodePort. Shared files include ingestion and NetworkPolicy manifests, monitoring, CI validation, and deployment and client documentation.
 >
 > ## Testing
 >

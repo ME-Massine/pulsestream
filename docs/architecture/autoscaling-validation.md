@@ -135,6 +135,8 @@ Prerequisites, in order — each one fails the run with a specific message rathe
 3. **A `kubectl` new enough for `--subresource`** (v1.27+). The sampler reads the Deployment's scale subresource on every sample; that read is what timestamps scale decisions, so it is checked, not optional.
 4. **Cluster capacity for the extra replicas.** Each replica requests `512Mi`; a single-node cluster near its memory ceiling will leave scaled-up pods `Pending`, and the run fails on the Ready-capacity assertion rather than reporting a scale-up the cluster never delivered. Check the node's free requests (`kubectl describe node`) against `maxReplicas × 512Mi` before starting, and free capacity — or lower the load so the HPA settles at a count the node can run — if there is not enough.
 
+5. **For ingestion, the development overlay or a raised quota.** The production overlay allows 60 events per producer per minute, so the load would be rejected before it could move the HPA. On an authenticated staging cluster, raise `PULSESTREAM_INGESTION_SECURITY_RATELIMIT` on the Deployment, set `PULSESTREAM_INGESTION_TOKEN`, and pass that credential's `-TenantId` and `-Source`. The preflight refuses to start otherwise.
+
 ```powershell
 # Scale-up only (~5 minutes)
 pwsh -File scripts/validate-autoscaling-behavior.ps1 -Service ingestion-service

@@ -36,6 +36,7 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        limitBlocking(producerProperties, kafkaProperties);
 
         // Preserve partition order even when a send is retried.
         producerProperties.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
@@ -80,8 +81,22 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        limitBlocking(producerProperties, kafkaProperties);
 
         return new DefaultKafkaProducerFactory<>(producerProperties);
+    }
+
+    /**
+     * send() blocks on topic metadata before the publish wait starts. Kafka's 60-second default would outlast
+     * the gateway's 30-second response limit, so a broker outage would drop the connection instead of
+     * returning 503. With this limit the raw and DLQ attempts take at most four publish timeouts together.
+     */
+    private static void limitBlocking(Map<String, Object> producerProperties, PulsestreamKafkaProperties kafkaProperties) {
+        long timeout = kafkaProperties.getProducer().getPublishTimeout().toMillis();
+        if (timeout <= 0) {
+            throw new IllegalArgumentException("Kafka producer publish timeout must be greater than zero");
+        }
+        producerProperties.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, timeout);
     }
 
     @Bean

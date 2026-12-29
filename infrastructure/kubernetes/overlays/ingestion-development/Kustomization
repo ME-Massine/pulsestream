@@ -4,6 +4,24 @@ resources:
   - ../../ingestion-service
   - service-nodeport.yaml
 patches:
+  # The service requires producer security unless it is told otherwise. This overlay is the only
+  # manifest that opts out, so the base cannot start an unauthenticated API on its own.
+  - target:
+      kind: Deployment
+      name: ingestion-service
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ingestion-service
+      spec:
+        template:
+          spec:
+            containers:
+              - name: ingestion-service
+                env:
+                  - name: PULSESTREAM_INGESTION_SECURITY_ENABLED
+                    value: "false"
   - target:
       kind: NetworkPolicy
       name: ingestion-service

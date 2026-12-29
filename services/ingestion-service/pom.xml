@@ -108,6 +108,12 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <!-- Local spring-boot:run only. The packaged service requires producer security by default. -->
+                    <environmentVariables>
+                        <PULSESTREAM_INGESTION_SECURITY_ENABLED>false</PULSESTREAM_INGESTION_SECURITY_ENABLED>
+                    </environmentVariables>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>

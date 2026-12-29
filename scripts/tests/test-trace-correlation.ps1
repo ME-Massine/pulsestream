@@ -250,14 +250,19 @@ foreach ($validator in @("validate-distributed-tracing.ps1", "validate-observabi
         $node -is [System.Management.Automation.Language.AssignmentStatementAst]
     }, $true))
     $requestStatements = @($assignments | Where-Object {
-        $_.Left.Extent.Text -in @('$eventId', '$tenantId', '$deviceId', '$messageKey', '$requestBody')
+        $_.Left.Extent.Text -in @('$eventId', '$deviceId', '$messageKey', '$requestBody')
     } | Sort-Object { $_.Extent.StartOffset })
-    Assert-Equal -What "$validator has a complete request stimulus" -Expected 5 -Actual $requestStatements.Count
+    Assert-Equal -What "$validator has a complete request stimulus" -Expected 4 -Actual $requestStatements.Count
     $requestCode = [scriptblock]::Create(($requestStatements.Extent.Text -join "`n"))
+    # Script parameters: production ingestion only accepts its credential's values.
+    $TenantId = "tenant-under-test"
+    $Source = "source-under-test"
     . $requestCode
     $firstRequest = $requestBody | ConvertFrom-Json
     . $requestCode
     $secondRequest = $requestBody | ConvertFrom-Json
+    Assert-Equal -What "$validator sends the configured tenant and source" `
+        -Expected "tenant-under-test/source-under-test" -Actual "$($secondRequest.tenantId)/$($secondRequest.source)"
     Assert-Equal -What "$validator generates a fresh device each run" -Expected $false `
         -Actual ($firstRequest.payload.deviceId -eq $secondRequest.payload.deviceId)
     Assert-Equal -What "$validator retains event-specific identity in the device" -Expected $true `

@@ -137,7 +137,7 @@ kubectl describe hpa ingestion-service
 ## Reproducing
 
 1. Install `metrics-server`; on kind or Docker Desktop add `--kubelet-insecure-tls` to its container args, then confirm `kubectl top nodes` returns values.
-2. `kubectl apply -f infrastructure/kubernetes/ingestion-service/` and confirm the HPA shows a percentage rather than `<unknown>`.
+2. `kubectl apply -k infrastructure/kubernetes/overlays/ingestion-development` in a disposable cluster and confirm the HPA shows a percentage rather than `<unknown>`.
 3. Drive `POST /api/v1/events` from inside the cluster with enough concurrency to push per-pod CPU past 175m (70% of the 250m request); a handful of `curl` loop pods is enough.
 4. Watch with `kubectl get hpa ingestion-service --watch`.
 5. Stop the load and keep watching for at least 300s + 4 minutes to observe the full return to `minReplicas`.

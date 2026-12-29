@@ -66,12 +66,14 @@ function Invoke-HttpStatus {
         [string] $Method = "Get",
         [string] $Body,
         [string] $ContentType = "application/json",
+        [hashtable] $Headers = @{},
         [int] $TimeoutSec = 10
     )
 
     $arguments = @{
         Uri             = $Uri
         Method          = $Method
+        Headers         = $Headers
         UseBasicParsing = $true
         TimeoutSec      = $TimeoutSec
         ErrorAction     = "Stop"

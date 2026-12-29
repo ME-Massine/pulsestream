@@ -20,7 +20,7 @@ public final class IngestionSecurity {
             throw audit.rejection(INVALID_CREDENTIALS);
         }
         if (!identity.tenantId().equals(event.tenantId()) || !identity.source().equals(event.source())) {
-            throw audit.rejection(UNAUTHORIZED_PRODUCER);
+            throw audit.rejection(UNAUTHORIZED_PRODUCER, identity);
         }
     }
 
@@ -29,12 +29,12 @@ public final class IngestionSecurity {
         try {
             retryAfterMillis = limiter.retryAfterMillis(identity);
         } catch (DataAccessException ex) {
-            throw audit.rejection(LIMITER_UNAVAILABLE);
+            throw audit.rejection(LIMITER_UNAVAILABLE, identity);
         }
 
         if (retryAfterMillis > 0) {
             IngestionRejection rejection = new IngestionRejection(RATE_LIMITED, Math.ceilDiv(retryAfterMillis, 1000));
-            audit.record(rejection);
+            audit.record(rejection, identity);
             throw rejection;
         }
     }

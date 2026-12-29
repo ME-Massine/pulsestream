@@ -290,10 +290,11 @@ Set `WORKLOAD_NAMESPACE` in the deployment shell to the confirmed namespace for 
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and [pin the production image](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#pin-the-production-image) to the reviewed release digest before applying the overlay. This preserves the credential configuration and Redis access. Private development clusters use the ingestion-development overlay.
+5. Apply the manifest set. For a first secure cutover, follow the [ingestion runbook](../../infrastructure/kubernetes/overlays/ingestion-production/README.md) to drain the old backend first. For upgrades, retain the site settings and [pin the production image](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#pin-the-production-image) with the script below, which also checks every platform image against the release lock. Set `RELEASE_VERSION` to the release being deployed. Stop if the script fails. This preserves the credential configuration and Redis access. Private development clusters use the ingestion-development overlay.
 
    ```bash
    : "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
+   pwsh -File scripts/pin-production-ingestion-image.ps1 -ReleaseVersion "${RELEASE_VERSION:?Set the release to deploy}" || exit 1
    kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
    kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/telemetry-processor/
    kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/query-service/
@@ -348,22 +349,49 @@ credential registry. Do not restore a historical registry that may contain
 revoked credentials. Keep writes paused if the desired release does not support
 authentication, even if the rollback for the other services succeeds.
 
-For a full rollback to an authentication-capable release, set `SECURE_RELEASE`
-to the reviewed tag and restore the checked manifests:
+For a full rollback to an authentication-capable release, restore that release's
+manifests and carry the site settings across. Restoring the manifests replaces
+the hostname, Redis CIDR and image pin with the committed placeholders, so the
+block saves those settings first and stops before any apply if a step fails.
+
+Set these variables, then run the block from the root of the deployment checkout:
+
+- `SECURE_RELEASE`: the reviewed tag to roll back to.
+- `CURRENT_RELEASE`: the tag or commit that the deployment checkout was taken
+  from, before site settings were added. The settings are saved as the difference
+  from it, whether or not they were committed.
+- `SITE_PATCH`: an absolute path outside the checkout for the saved settings. The
+  file must not exist yet, so a second attempt cannot overwrite a good copy.
 
 ```bash
-: "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
-git checkout "$SECURE_RELEASE" -- infrastructure/kubernetes/
-pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion "$SECURE_RELEASE"
+(
+  set -e
+  : "${WORKLOAD_NAMESPACE:?Set the confirmed workload namespace}"
+  : "${SECURE_RELEASE:?Set the reviewed rollback tag}"
+  : "${CURRENT_RELEASE:?Set the revision the deployment checkout was taken from}"
+  : "${SITE_PATCH:?Set an absolute path outside the checkout}"
+  overlay=infrastructure/kubernetes/overlays/ingestion-production
 
-# Retain the site settings and pin the production overlay to the reviewed rollback digest.
-kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
-kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/telemetry-processor/
-kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/query-service/
+  if [ -e "$SITE_PATCH" ]; then echo "$SITE_PATCH already exists" >&2; exit 1; fi
+  git diff --no-ext-diff --no-color --binary "$CURRENT_RELEASE" -- "$overlay" > "$SITE_PATCH"
+  if [ ! -s "$SITE_PATCH" ]; then echo "No site settings differ from $CURRENT_RELEASE" >&2; exit 1; fi
+
+  git checkout "$SECURE_RELEASE" -- infrastructure/kubernetes/
+  git apply --3way "$SITE_PATCH"
+  pwsh -File scripts/pin-production-ingestion-image.ps1 -ReleaseVersion "$SECURE_RELEASE"
+
+  kubectl -n "$WORKLOAD_NAMESPACE" apply -k infrastructure/kubernetes/overlays/ingestion-production
+  kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/telemetry-processor/
+  kubectl -n "$WORKLOAD_NAMESPACE" apply -f infrastructure/kubernetes/query-service/
+)
 ```
 
-For an ingestion-only rollback, apply only the production ingestion overlay with
-the validated digest and matching configuration. For a full rollback to a release
+If `git apply` reports a conflict, nothing has been applied to the cluster.
+Resolve the conflict markers in the overlay using the saved patch, then run the
+pin script and the three apply commands.
+
+For an ingestion-only rollback, run the same block without the processor and query
+apply commands. For a full rollback to a release
 without production authentication, apply only the processor and query manifests.
 Keep the legacy NodePort absent and normal producers paused. Follow the
 [reopen gates](../../infrastructure/kubernetes/overlays/ingestion-production/README.md#verify-before-reopening-writes)
@@ -371,7 +399,8 @@ to check every restored ingestion replica before restoring the public route.
 After restoring the route, verify the live certificate and HTTPS canary before
 resuming producers. If a live check fails, withdraw the route again.
 
-After a full rollback, restore the working tree (`git checkout HEAD -- infrastructure/kubernetes/`)
+After a full rollback, restore the working tree and its site settings
+(`git checkout HEAD -- infrastructure/kubernetes/ && git apply --3way "$SITE_PATCH"`)
 and open a pull request reverting the promotion, so `main` describes what is
 actually running.
 
@@ -403,6 +432,11 @@ Once a release lock exists it requires that every platform Deployment is pinned
 to that release's digest, from that release's repository, under that release's
 tag. A manifest left on the previous release's digest is reported as stale.
 
+Production ingestion takes its image from its overlay. The committed overlay is an
+unpinned placeholder, which CI reports without failing. Once a deployment checkout
+pins it, the same rules apply to it. `-RequireProductionImage` also rejects the
+placeholder, and `pin-production-ingestion-image.ps1` always runs that check.
+
 Third-party images (Grafana, Jaeger, the OpenTelemetry collector) are pinned by
 their own manifests and are not this workflow's to promote.
 
@@ -429,6 +463,9 @@ a registry.
 
 # Against a specific release
 ./scripts/validate-release-manifests.ps1 -ReleaseVersion v0.7.0
+
+# Pin production ingestion to a release and check the whole set, in a deployment checkout
+./scripts/pin-production-ingestion-image.ps1 -ReleaseVersion v0.7.0
 
 # Write a release manifest set from digests resolved elsewhere
 ./scripts/promote-release-manifests.ps1 `

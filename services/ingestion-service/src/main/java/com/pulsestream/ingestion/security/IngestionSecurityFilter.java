@@ -1,5 +1,6 @@
 package com.pulsestream.ingestion.security;
 
+import com.pulsestream.ingestion.controller.TelemetryController;
 import com.pulsestream.ingestion.exception.GlobalExceptionHandler;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.SpanKind;
@@ -20,6 +21,7 @@ import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.filter.ServerHttpObservationFilter;
 import tools.jackson.databind.json.JsonMapper;
 
 import static com.pulsestream.ingestion.security.IngestionRejection.Reason.*;
@@ -94,37 +96,42 @@ final class IngestionSecurityFilter extends OncePerRequestFilter {
         var encodings = request.getHeaders(HttpHeaders.CONTENT_ENCODING);
         if (encodings.hasMoreElements()
                 && (!"identity".equalsIgnoreCase(encodings.nextElement()) || encodings.hasMoreElements())) {
-            reject(request, response, audit.rejection(UNSUPPORTED_ENCODING));
+            reject(request, response, audit.rejection(UNSUPPORTED_ENCODING, identity));
             return;
         }
 
         if (request.getContentLengthLong() > MAX_BODY_BYTES) {
-            reject(request, response, audit.rejection(BODY_TOO_LARGE));
+            reject(request, response, audit.rejection(BODY_TOO_LARGE, identity));
             return;
         }
         byte[] body;
         try {
             body = request.getInputStream().readNBytes(MAX_BODY_BYTES + 1);
         } catch (IOException ex) {
-            reject(request, response, audit.rejection(MALFORMED_REQUEST));
+            reject(request, response, audit.rejection(MALFORMED_REQUEST, identity));
             return;
         }
         if (body.length > MAX_BODY_BYTES) {
-            reject(request, response, audit.rejection(BODY_TOO_LARGE));
+            reject(request, response, audit.rejection(BODY_TOO_LARGE, identity));
             return;
         }
 
         request.setAttribute(ProducerIdentity.REQUEST_ATTRIBUTE, identity);
         chain.doFilter(new BufferedRequest(request, body), response);
         if (response.getStatus() == HttpStatus.BAD_REQUEST.value()) {
-            audit.rejection(MALFORMED_REQUEST);
+            audit.rejection(MALFORMED_REQUEST, identity);
         } else if (response.getStatus() == HttpStatus.UNSUPPORTED_MEDIA_TYPE.value()) {
-            audit.rejection(UNSUPPORTED_MEDIA_TYPE);
+            audit.rejection(UNSUPPORTED_MEDIA_TYPE, identity);
         }
     }
 
     private void reject(HttpServletRequest request, HttpServletResponse response, IngestionRejection rejection)
             throws IOException {
+        if ((request.getContextPath() + TelemetryController.PATH).equals(request.getRequestURI())) {
+            // No handler is matched before a rejection, so name the route for http.server.requests.
+            ServerHttpObservationFilter.findObservationContext(request)
+                    .ifPresent(context -> context.setPathPattern(TelemetryController.PATH));
+        }
         var result = GlobalExceptionHandler.ingestionRejectionResponse(rejection, request);
         response.setStatus(result.getStatusCode().value());
         result.getHeaders().forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));

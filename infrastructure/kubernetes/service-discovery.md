@@ -58,7 +58,7 @@ DNS name from a throwaway debug Pod — plus database connectivity from
 live against Postgres). It then delegates the remaining two legs of the
 connectivity scope to their own validators, so a single run covers internal
 reach, the datastore, external ingress
-(`validate-ingestion-external-access.ps1`, #145), and Kafka
+(`validate-ingestion-external-access.ps1`, #145 and #273), and Kafka
 (`validate-kafka-broker-health.ps1`, #142):
 
 The debug Pod carries `app.kubernetes.io/name=service-connectivity-probe` and
@@ -68,9 +68,16 @@ explicit same-namespace identity to admit the operational probe to
 
 ```powershell
 pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace>
+# Production acceptance: also require that producer security is on
+pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace> -Production
 # Skip a delegated leg when validating it on its own:
 pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace> -SkipKafka
 ```
+
+The external ingress check follows the live Deployment. When it enforces producer
+security, the script checks the HTTPS route and requires the development NodePort
+to be absent. Otherwise it checks the NodePort. Run it from outside the cluster
+after the production route is open; it fails while the route is withdrawn.
 
 A default run fails if Postgres is not deployed in the namespace: without it
 database connectivity cannot be proved, and #146 requires that proof. On an

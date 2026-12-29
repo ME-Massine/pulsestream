@@ -17,6 +17,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 class IngestionSecurityAuditTest {
 
     @Test
+    void namesTheProducerAndThrottlesEachOneSeparately(CapturedOutput output) {
+        var audit = new IngestionSecurityAudit(new SimpleMeterRegistry(), () -> 0L);
+        var noisy = new ProducerIdentity("factory-01", "gateway");
+        var other = new ProducerIdentity("factory-02", "gateway");
+
+        IntStream.range(0, 100).forEach(i -> audit.rejection(UNAUTHORIZED_PRODUCER, noisy));
+        audit.rejection(UNAUTHORIZED_PRODUCER, other);
+        audit.rejection(INVALID_CREDENTIALS);
+
+        assertThat(output.getAll().lines().filter(line -> line.contains(
+                "reason=unauthorized_producer status=403 tenant=factory-01 source=gateway"))).hasSize(1);
+        assertThat(output.getAll().lines().filter(line -> line.contains(
+                "reason=unauthorized_producer status=403 tenant=factory-02 source=gateway"))).hasSize(1);
+        assertThat(output.getAll()).contains("reason=invalid_credentials status=401 tenant=- source=-");
+    }
+
+    @Test
     void boundsConcurrentLogsByReasonAndCountsEveryRejection(CapturedOutput output) {
         var meters = new SimpleMeterRegistry();
         var now = new AtomicLong();

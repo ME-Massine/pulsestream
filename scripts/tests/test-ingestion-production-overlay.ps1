@@ -23,5 +23,12 @@ foreach ($environment in @('production', 'development')) {
     if ($environment -eq 'development' -and $image -ne $baseImage) {
         throw "The development ingestion overlay must keep the base image"
     }
+
+    # Only the development overlay may opt out of producer security.
+    $env = @($deployment.spec.template.spec.containers[0].env | Where-Object name -EQ 'PULSESTREAM_INGESTION_SECURITY_ENABLED')
+    $expectedSecurity = if ($environment -eq 'production') { 'true' } else { 'false' }
+    if ($env.Count -ne 1 -or [string] $env[0].value -ne $expectedSecurity) {
+        throw "The $environment ingestion overlay must set PULSESTREAM_INGESTION_SECURITY_ENABLED to '$expectedSecurity'"
+    }
     Write-Host "[ok] $environment ingestion renders the expected image"
 }

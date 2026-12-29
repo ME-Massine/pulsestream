@@ -94,6 +94,25 @@ function Start-AutoscalingLoadPod {
     }
 }
 
+# Writes the authorization header into a running load pod over stdin, so the token
+# appears in neither the pod spec nor a process argument list.
+function Send-AutoscalingLoadPodToken {
+    param(
+        [Parameter(Mandatory)] [string] $Namespace,
+        [Parameter(Mandatory)] [string] $PodName,
+        [Parameter(Mandatory)] [string] $Token
+    )
+
+    $file = "/tmp/pulsestream-ingestion-auth"
+    # Renamed into place because the load loops start as soon as the file appears.
+    # Windows PowerShell ends piped input with CRLF, which is not valid in a header.
+    $receive = "umask 077; tr -d '\r\n' > $file.tmp && mv $file.tmp $file"
+    "Authorization: Bearer $Token" | & kubectl exec --stdin --namespace $Namespace $PodName -- sh -c $receive | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not deliver the ingestion token to load pod '$PodName' (exit $LASTEXITCODE)."
+    }
+}
+
 function Stop-AutoscalingLoadPods {
     param(
         [Parameter(Mandatory)] [string] $Namespace,
@@ -256,6 +275,7 @@ Export-ModuleMember -Function `
     New-AutoscalingLoadBootstrapCommand, `
     Get-AutoscalingTimingRequirements, `
     Start-AutoscalingLoadPod, `
+    Send-AutoscalingLoadPodToken, `
     Stop-AutoscalingLoadPods, `
     Confirm-AutoscalingLoadPodRunning, `
     Get-AutoscalingHeartbeatCountFromLogs, `

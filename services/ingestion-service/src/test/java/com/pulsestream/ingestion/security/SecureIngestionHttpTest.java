@@ -9,6 +9,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -31,6 +32,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -110,9 +112,13 @@ class SecureIngestionHttpTest {
     }
 
     @Test
-    void rejectsTenantAndSourceMismatchWithoutPublishing() throws Exception {
+    void rejectsTenantAndSourceMismatchWithoutPublishing(CapturedOutput output) throws Exception {
         assertThat(post(BODY.replace("factory-01", "factory-02"), FIRST).statusCode()).isEqualTo(403);
         assertThat(post(BODY.replace("gateway", "Gateway"), FIRST).statusCode()).isEqualTo(403);
+        // The credential's producer is logged, not the tenant that the request claimed.
+        assertThat(output.getAll())
+                .contains("reason=unauthorized_producer status=403 tenant=factory-01 source=gateway")
+                .doesNotContain("tenant=factory-02");
         verify(redis, times(2)).execute(any(RedisScript.class), anyList(), eq("60"), eq("60000"));
         verifyNoInteractions(publisher);
     }
@@ -206,6 +212,41 @@ class SecureIngestionHttpTest {
         assertThat(response.headers().firstValue("Content-Type")).contains("application/json");
         assertThat(response.body()).contains("\"status\":403");
         verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void countsBoundaryRejectionsInRequestMetrics() throws Exception {
+        when(redis.execute(any(RedisScript.class), anyList(), eq("60"), eq("60000")))
+                .thenReturn(1401L)
+                .thenThrow(new DataAccessResourceFailureException("quota unavailable"));
+        double rejected = requests("rejected");
+        double failed = requests("failed");
+        double unauthorized = httpRequests("401");
+        double limited = httpRequests("429");
+        double unavailable = httpRequests("503");
+
+        assertThat(post(BODY, null).statusCode()).isEqualTo(401);
+        assertThat(post(BODY, FIRST).statusCode()).isEqualTo(429);
+        assertThat(post(BODY, FIRST).statusCode()).isEqualTo(503);
+
+        // The response can reach the client before the server-side filters finish recording it.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(requests("rejected") - rejected).isEqualTo(2);
+            assertThat(requests("failed") - failed).isEqualTo(1);
+            assertThat(httpRequests("401") - unauthorized).isEqualTo(1);
+            assertThat(httpRequests("429") - limited).isEqualTo(1);
+            assertThat(httpRequests("503") - unavailable).isEqualTo(1);
+        });
+        verifyNoInteractions(publisher);
+    }
+
+    private double requests(String outcome) {
+        return metrics.get("pulsestream.ingestion.requests").tag("outcome", outcome).counter().count();
+    }
+
+    private double httpRequests(String status) {
+        return metrics.find("http.server.requests").tag("uri", "/api/v1/events").tag("status", status)
+                .timers().stream().mapToLong(timer -> timer.count()).sum();
     }
 
     private HttpResponse<String> postWithAccept(String body, String accept) throws Exception {

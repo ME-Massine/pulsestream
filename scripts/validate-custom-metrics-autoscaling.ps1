@@ -70,7 +70,7 @@ $readyPodNames = @(($podsJson | ConvertFrom-Json).items | Where-Object {
 Confirm-Condition `
     -Condition ($readyPodNames.Count -gt 0) `
     -SuccessMessage "$($readyPodNames.Count) ingestion-service pod(s) are Ready in '$Namespace'" `
-    -FailureMessage "No ingestion-service pods are Ready in '$Namespace'. Apply infrastructure/kubernetes/ingestion-service/ and wait for the Deployment to become Ready before validating the metric it should be reporting"
+    -FailureMessage "No ingestion-service pods are Ready in '$Namespace'. Apply the ingestion overlay for this environment (infrastructure/kubernetes/overlays/, never the base directory) and wait for the Deployment to become Ready before validating the metric it should be reporting"
 
 $metricPath = "/apis/custom.metrics.k8s.io/v1beta1/namespaces/$Namespace/pods/*/http_requests_per_second"
 $metricResult = Invoke-Kubectl -KubectlArgs @("get", "--raw", $metricPath)

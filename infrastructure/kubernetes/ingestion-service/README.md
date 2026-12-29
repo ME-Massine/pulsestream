@@ -2,8 +2,10 @@
 
 The base deploys the ingestion workload, ConfigMap, HPA, internal `ingestion-service:8081` ClusterIP and NetworkPolicy. The development and production overlays select the exposure mode.
 
+Apply an overlay, never this directory. The service requires producer security unless `PULSESTREAM_INGESTION_SECURITY_ENABLED` is exactly `false`, and only the development overlay sets that. The base supplies no credentials, so its pods refuse to start instead of serving unauthenticated requests. Images built before producer security ignore the setting. Never deploy one behind the production route.
+
 - **Private development cluster.** Run `kubectl apply -k infrastructure/kubernetes/overlays/ingestion-development` to enable the unauthenticated HTTP NodePort on port 30081. Validate it with `scripts/validate-ingestion-external-access.ps1` and pass `-DevelopmentNodePort` to `scripts/validate-network-policies.ps1`. For local access without a NodePort, use `kubectl port-forward svc/ingestion-service 8081:8081`.
-- **Production.** Follow the [secure ingestion runbook](../overlays/ingestion-production/README.md). Producer authentication is enforced on the production ClusterIP as well as through the gateway. The external route accepts only `POST /api/v1/events` over HTTPS. Health and metrics use the ClusterIP and pod endpoints.
+- **Production.** Follow the [secure ingestion runbook](../overlays/ingestion-production/README.md). Validate it with `scripts/validate-ingestion-external-access.ps1 -Production`. Producer authentication is enforced on the production ClusterIP as well as through the gateway. The external route accepts only `POST /api/v1/events` over HTTPS. Health and metrics use the ClusterIP and pod endpoints.
 
 ## Finding the development node address
 

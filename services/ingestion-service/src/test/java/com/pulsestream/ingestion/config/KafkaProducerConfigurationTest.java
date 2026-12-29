@@ -6,6 +6,7 @@ import com.pulsestream.ingestion.model.TelemetryEvent;
 import com.pulsestream.ingestion.model.TelemetryPayload;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.ProducerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class KafkaProducerConfigurationTest {
 
@@ -31,6 +33,21 @@ class KafkaProducerConfigurationTest {
             raw.destroy();
             dlq.destroy();
         }
+    }
+
+    @Test
+    void metadataBlockingFollowsThePublishTimeoutOnBothProducers() {
+        var properties = new PulsestreamKafkaProperties();
+        properties.getProducer().setPublishTimeout(Duration.ofSeconds(3));
+        properties.getProducer().getProperties().put("max.block.ms", "60000");
+
+        assertThat(configuration.telemetryProducerFactory(properties, JsonMapper.builder().build())
+                .getConfigurationProperties()).containsEntry("max.block.ms", 3000L);
+        assertThat(configuration.dlqProducerFactory(properties).getConfigurationProperties())
+                .containsEntry("max.block.ms", 3000L);
+
+        properties.getProducer().setPublishTimeout(Duration.ZERO);
+        assertThatIllegalArgumentException().isThrownBy(() -> configuration.dlqProducerFactory(properties));
     }
 
     @Test

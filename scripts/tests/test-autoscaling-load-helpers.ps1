@@ -137,6 +137,43 @@ if ($env:OS -eq "Windows_NT") {
     $bashPath = Join-Path (Split-Path -Parent (Split-Path -Parent $gitPath)) "bin\bash.exe"
 }
 if (-not (Test-Path -LiteralPath $bashPath)) { throw "Bash is required for the Kafka load template regression: $bashPath" }
+
+# Execute the real HTTP template once per mode with a curl stub. The token must
+# arrive as a header file and must never be part of the rendered command.
+$httpMatch = [regex]::Match($validationSource, '(?s)\$httpLoadTemplate = @''\r?\n(.*?)\r?\n''@')
+if (-not $httpMatch.Success) { throw "HTTP load template was not found." }
+foreach ($authenticated in @("true", "false")) {
+    $scratchId = [guid]::NewGuid().ToString("N")
+    $httpCommand = New-AutoscalingShellCommand -Template $httpMatch.Groups[1].Value -Values @{
+        CONCURRENCY = 1; TARGET = "stub"; PORT = 1; RUN = "http-test"; POD = 1
+        TENANT = "tenant-a"; SOURCE = "source-a"; AUTHENTICATED = $authenticated
+    }
+    # One request, no reporter, and files private to this run.
+    $httpCommand = $httpCommand.Substring(0, $httpCommand.IndexOf("(`n  announced=0")) + "wait`n"
+    $httpCommand = $httpCommand.Replace('while true; do', 'while [ "$i" -lt 1 ]; do').Replace('/tmp/pulsestream-', "/tmp/$scratchId-")
+    # The template discards curl's stderr, so the stub reports on descriptor 3.
+    $httpStub = @(
+        'exec 3>&1',
+        'curl() { for a in "$@"; do printf ''%s\n'' "$a" >&3; case "$a" in @*) cat "${a#@}" >&3; echo >&3;; esac; done; }',
+        "printf 'Authorization: Bearer stub-token' > /tmp/$scratchId-ingestion-auth"
+    ) -join "`n"
+    $httpScript = Join-Path ([IO.Path]::GetTempPath()) "pulsestream-http-load-$scratchId.sh"
+    try {
+        [IO.File]::WriteAllText($httpScript, "$httpStub`n$httpCommand`nrm -f /tmp/$scratchId-*`n", [Text.UTF8Encoding]::new($false))
+        $sent = @(& $bashPath $httpScript)
+        if ($LASTEXITCODE -ne 0) { throw "HTTP load template exited with $LASTEXITCODE." }
+    } finally {
+        Remove-Item -LiteralPath $httpScript -ErrorAction SilentlyContinue
+    }
+    Assert-Equal -Expected ($authenticated -eq "true") -Actual ($sent -contains "Authorization: Bearer stub-token") `
+        -Description "HTTP load sends the token only when authenticated ($authenticated)"
+    $body = @($sent | Where-Object { $_ -like '{"eventId"*' })
+    Assert-Equal -Expected 1 -Actual $body.Count -Description "HTTP load sends one JSON body per request"
+    $event = $body[0] | ConvertFrom-Json
+    Assert-Equal -Expected "tenant-a/source-a" -Actual "$($event.tenantId)/$($event.source)" `
+        -Description "HTTP load uses the configured tenant and source"
+}
+
 $tempCommand = Join-Path ([IO.Path]::GetTempPath()) ("pulsestream-load-test-" + [guid]::NewGuid().ToString("N") + ".sh")
 try {
     [IO.File]::WriteAllText($tempCommand, ($stub + "`n" + $loadCommand), [Text.UTF8Encoding]::new($false))

@@ -17,8 +17,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping("/api/v1/events")
+@RequestMapping(TelemetryController.PATH)
 public class TelemetryController {
+
+    public static final String PATH = "/api/v1/events";
 
     private final TelemetryEventMapper telemetryEventMapper;
     private final KafkaProducerService kafkaProducerService;

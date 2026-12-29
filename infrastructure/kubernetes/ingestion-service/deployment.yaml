@@ -56,6 +56,9 @@ spec:
               containerPort: 8081
           # Runtime configuration is externalized (#136): non-sensitive values
           # come from the ConfigMap. The production overlay mounts credentials.
+          #
+          # Do not apply this directory directly. Producer security is on unless
+          # the development overlay disables it, so the base alone fails to start.
           envFrom:
             - configMapRef:
                 name: ingestion-service-config

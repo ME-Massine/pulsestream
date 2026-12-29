@@ -14,6 +14,11 @@
 #   pwsh -File scripts/validate-release-manifests.ps1
 #   pwsh -File scripts/validate-release-manifests.ps1 -ReleaseVersion v0.7.0
 #
+# Production ingestion takes its image from an overlay that each deployment
+# checkout pins. Once pinned it is held to the same rules as every other image.
+# Pass -RequireProductionImage before a production apply, so that an overlay
+# nobody pinned fails here instead of in the cluster.
+#
 # See docs/architecture/release-and-promotion.md.
 [CmdletBinding()]
 param(
@@ -30,7 +35,9 @@ param(
     # pre-release rules apply.
     [string] $ReleaseVersion,
     # Skip the release lock entirely and check only the pre-release rules.
-    [switch] $IgnoreReleaseLock
+    [switch] $IgnoreReleaseLock,
+    # Fail when the production ingestion overlay is missing or still unpinned.
+    [switch] $RequireProductionImage
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,7 +64,27 @@ if ($manifests.Count -eq 0) {
 }
 
 Write-Host "Reading $($manifests.Count) manifest file(s) under $root"
-$images = Get-ManifestImageReference -Path @($manifests | ForEach-Object { $_.FullName })
+$images = @(Get-ManifestImageReference -Path @($manifests | ForEach-Object { $_.FullName }))
+
+$productionOverlay = Join-Path $root "overlays\ingestion-production"
+$production = $null
+if (Test-Path -LiteralPath $productionOverlay -PathType Container) {
+    $production = Get-ProductionIngestionImage -OverlayPath $productionOverlay
+}
+
+if ($null -ne $production -and $production.IsConfigured) {
+    # Checked here because the consistency rules skip images outside the registry
+    # prefix as third-party, which would let a wrong repository through.
+    $productionRepository = "$($production.Image.Registry)/$($production.Image.Repository)"
+    if ($productionRepository -ne "$RegistryPrefix/ingestion-service") {
+        throw "The production ingestion overlay uses '$productionRepository', expected '$RegistryPrefix/ingestion-service'."
+    }
+    $images += $production
+} elseif ($RequireProductionImage) {
+    throw "The production ingestion overlay at '$productionOverlay' is missing or not pinned. Run scripts/pin-production-ingestion-image.ps1 -ReleaseVersion <version>."
+} elseif ($null -ne $production) {
+    Write-Host "Production ingestion overlay: not pinned (committed placeholder), so its image was not checked."
+}
 
 # --- Locate the release lock -------------------------------------------------
 
