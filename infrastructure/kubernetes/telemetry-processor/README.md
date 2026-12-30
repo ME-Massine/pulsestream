@@ -19,7 +19,21 @@ kubectl apply -f infrastructure/kubernetes/telemetry-processor/configmap.yaml \
   -f infrastructure/kubernetes/telemetry-processor/hpa.yaml
 ```
 
+The Deployment also needs two Secrets that Strimzi generates: `telemetry-processor` and `pulsestream-cluster-ca-cert`. Complete the [Kafka credentials runbook](../kafka/production-credentials.md) first. On a cluster that still runs the plaintext listener, apply these manifests only at the step the runbook gives.
+
 Provision the real `telemetry-processor-secret` separately, out-of-band, before applying the manifests above — see `secret.example.yaml` for its shape. Never `kubectl apply -f secret.example.yaml` directly.
+
+## Readiness and the raw listener
+
+`/readyz` fails while the raw telemetry listener is stopped or is retrying a Kafka
+authentication or authorization error. The listener retries every 10 seconds
+(`PULSESTREAM_KAFKA_CONSUMER_AUTH_EXCEPTION_RETRY_INTERVAL`) and resumes when the
+KafkaUser and its ACLs are valid again. A changed password also needs a Deployment
+restart, because the pod reads it at startup. `/livez` is unaffected, and an
+unreachable broker alone does not fail readiness.
+
+A listener that stopped on a processing failure stays stopped and not Ready. Repair
+the cause and restart the pod.
 
 ## PostgreSQL migrations
 
@@ -81,17 +95,7 @@ The `TARGETS` column shows current-vs-target CPU, and `REPLICAS` shows the curre
 kubectl describe hpa telemetry-processor
 ```
 
-Confirm the consumer group actually redistributed partitions after a scale event — a new replica that holds no partition is doing no work:
-
-```bash
-kubectl run kafka-group-check --rm -it --restart=Never \
-  --image quay.io/strimzi/kafka:1.1.0-kafka-4.3.0 -- \
-  bin/kafka-consumer-groups.sh \
-    --bootstrap-server pulsestream-kafka-bootstrap:9092 \
-    --group telemetry-processor --describe
-```
-
-Each `CONSUMER-ID` in that output owns one partition. Three replicas should show three distinct consumers with one partition each; a replica missing from the list is a replica past the ceiling.
+Confirm group membership after scaling with the authenticated broker health validator. See the [production credentials runbook](../kafka/production-credentials.md) for its temporary Kafka identity.
 
 ## Validating the configuration
 

@@ -66,6 +66,11 @@ management:
       probes:
         enabled: true
         add-additional-paths: true
+      # A pod whose raw listener has stopped, or cannot authenticate to Kafka, is not Ready.
+      # Liveness is unaffected, so a Kafka credential problem never causes a restart loop.
+      group:
+        readiness:
+          include: readinessState,telemetryListener
   health:
     db:
       enabled: ${PULSESTREAM_DB_HEALTH_ENABLED:false}
@@ -107,6 +112,10 @@ pulsestream:
     decisions-per-partition: ${PULSESTREAM_ANOMALY_DECISIONS_PER_PARTITION:1000}
   kafka:
     bootstrap-servers: ${PULSESTREAM_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    security:
+      protocol: ${PULSESTREAM_KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+      sasl-jaas-config: ${PULSESTREAM_KAFKA_SASL_JAAS_CONFIG:}
+      truststore-location: ${PULSESTREAM_KAFKA_TRUSTSTORE_LOCATION:}
     consumer:
       group-id: ${PULSESTREAM_KAFKA_CONSUMER_GROUP_ID:telemetry-processor}
       dlq-group-id: ${PULSESTREAM_KAFKA_CONSUMER_DLQ_GROUP_ID:telemetry-processor-dlq-replay}
@@ -118,6 +127,8 @@ pulsestream:
       # reaches the per-partition end offsets captured at trigger time; if it goes idle before
       # reaching them (for example, tail records removed by retention), this timeout stops it.
       dlq-replay-idle-timeout: ${PULSESTREAM_KAFKA_DLQ_REPLAY_IDLE_TIMEOUT:30s}
+      # Delay between attempts after a Kafka authentication or authorization error.
+      auth-exception-retry-interval: ${PULSESTREAM_KAFKA_CONSUMER_AUTH_EXCEPTION_RETRY_INTERVAL:10s}
       properties:
         spring.json.trusted.packages: ${PULSESTREAM_KAFKA_CONSUMER_TRUSTED_PACKAGES:com.pulsestream.processor.model}
         spring.json.use.type.headers: ${PULSESTREAM_KAFKA_CONSUMER_USE_TYPE_HEADERS:false}

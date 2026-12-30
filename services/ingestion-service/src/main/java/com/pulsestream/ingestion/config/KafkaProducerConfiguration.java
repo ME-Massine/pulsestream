@@ -36,6 +36,9 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        kafkaProperties.getSecurity().applyTo(producerProperties);
+        // A send is awaited individually and the default delivery budget leaves no room for linger.
+        producerProperties.putIfAbsent(ProducerConfig.LINGER_MS_CONFIG, 0);
 
         // Preserve partition order even when a send is retried.
         producerProperties.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
@@ -80,6 +83,8 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        kafkaProperties.getSecurity().applyTo(producerProperties);
+        producerProperties.putIfAbsent(ProducerConfig.LINGER_MS_CONFIG, 0);
 
         return new DefaultKafkaProducerFactory<>(producerProperties);
     }

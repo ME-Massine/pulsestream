@@ -11,6 +11,8 @@ Manifests for the `PulseStream` REST ingest gateway, and the documented way to r
 | `service.yaml` | `ClusterIP` Service `ingestion-service` — the in-cluster DNS name other services call. |
 | `service-nodeport.yaml` | `NodePort` Service `ingestion-service-external` — the external entry point. |
 
+The Deployment connects to Kafka over TLS and needs two Secrets that Strimzi generates: `ingestion-service` and `pulsestream-cluster-ca-cert`. Complete the [Kafka credentials runbook](../kafka/production-credentials.md) first, or the pods stay in `CreateContainerConfigError` or `ContainerCreating`. On a cluster that still runs the plaintext listener, apply these manifests only at the step the runbook gives.
+
 Apply the directory as a whole:
 
 ```bash

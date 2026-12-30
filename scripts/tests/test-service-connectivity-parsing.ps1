@@ -11,6 +11,10 @@
 # 3. The SVC-OK / SVC-FAIL markers the debug pod's probe loop emits. These carry
 #    the verdict for every Service, including curl's exit code - the only thing
 #    that separates an unresolved DNS name from a refused connection.
+# 4. The topic list behind the partition health check, where a topic the caller
+#    may not describe has to be reported instead of passing as healthy.
+# 5. The validator's own arguments: a run that includes the Kafka leg must ask
+#    for -KafkaUserSecret before it contacts a cluster.
 #
 # None of this needs a cluster, which is the point: these are the checks that
 # can be run anywhere, on both editions the scripts support.
@@ -190,6 +194,35 @@ Assert-Equal -What "empty output has no failures to report" -Expected 0 -Actual 
 $result = Get-ServiceProbeResult -Output 'SVC-FAIL query-service'
 Assert-Equal -What "a malformed failure marker still counts" -Expected 1 -Actual @($result.Failures).Count
 Assert-Match -What "a malformed failure marker keeps its raw text" -Pattern "query-service" -Actual $result.Failures[0].Description
+
+$required = @("telemetry.events.raw", "__consumer_offsets")
+Assert-Equal -What "every required topic is listed" -Expected 0 `
+    -Actual @(Get-UnlistedTopic -ListOutput "__consumer_offsets`r`ntelemetry.events.raw`r`n" -RequiredTopics $required).Count
+Assert-Equal -What "a hidden topic is reported" -Expected "telemetry.events.raw" `
+    -Actual (@(Get-UnlistedTopic -ListOutput "`n__consumer_offsets`n" -RequiredTopics $required) -join ",")
+Assert-Equal -What "a longer name or an error line does not count as the topic" -Expected "telemetry.events.raw" `
+    -Actual (@(Get-UnlistedTopic -ListOutput "telemetry.events.raw.copy`nNot authorized: telemetry.events.raw`n__consumer_offsets" -RequiredTopics $required) -join ",")
+Assert-Equal -What "empty output hides every topic" -Expected 2 `
+    -Actual @(Get-UnlistedTopic -ListOutput "" -RequiredTopics $required).Count
+
+# kubectl is replaced so that neither run can reach a real cluster. The first
+# must fail on its arguments, the second on the first kubectl call.
+$validator = Join-Path $PSScriptRoot "..\validate-service-connectivity.ps1"
+function global:kubectl { $global:LASTEXITCODE = 1; "stubbed kubectl" }
+try {
+    foreach ($case in @(
+        @{ What = "the Kafka leg requires -KafkaUserSecret"; Arguments = @{}; Pattern = "-KafkaUserSecret" },
+        @{ What = "-SkipKafka needs no Kafka credential"; Arguments = @{ SkipKafka = $true }; Pattern = "stubbed kubectl" },
+        @{ What = "a supplied credential is accepted"; Arguments = @{ KafkaUserSecret = "kafka-diagnostics" }; Pattern = "stubbed kubectl" }
+    )) {
+        $arguments = $case.Arguments
+        $message = "no error"
+        try { & $validator @arguments } catch { $message = $_.Exception.Message }
+        Assert-Match -What $case.What -Pattern $case.Pattern -Actual $message
+    }
+} finally {
+    Remove-Item -LiteralPath Function:\kubectl -ErrorAction SilentlyContinue
+}
 
 if ($script:Failures -gt 0) {
     throw "$script:Failures connectivity parsing check(s) failed."

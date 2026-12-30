@@ -119,7 +119,7 @@ $validationSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\validate
 $templateMatch = [regex]::Match($validationSource, '(?s)\$kafkaLoadTemplate = @''\r?\n(.*?)\r?\n''@')
 if (-not $templateMatch.Success) { throw "Kafka load template was not found." }
 $loadCommand = New-AutoscalingShellCommand -Template $templateMatch.Groups[1].Value -Values @{
-    RUN = "key-test"; POD = 2; DEVICES = 4; BIN = "stub"; BOOTSTRAP = "unused"; TOPIC = "unused"
+    RUN = "key-test"; POD = 2; DEVICES = 4; BIN = "stub"; BOOTSTRAP = "unused"; TOPIC = "unused"; KAFKA_CONFIG = ""
     BURST_RATE = 100; BURST_EVENTS = 100; RATE = 100
 }
 $loadCommand = $loadCommand.Replace('while true; do', 'while [ "$i" -lt 12 ]; do')
@@ -132,7 +132,7 @@ capture_producer() {
 }
 '@
 $bashPath = "/bin/bash"
-if ($env:OS -eq "Windows_NT") {
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     $gitPath = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $bashPath = Join-Path (Split-Path -Parent (Split-Path -Parent $gitPath)) "bin\bash.exe"
 }

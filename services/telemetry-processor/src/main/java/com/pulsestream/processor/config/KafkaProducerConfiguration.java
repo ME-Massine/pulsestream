@@ -34,6 +34,7 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        kafkaProperties.getSecurity().applyTo(producerProperties);
         // Sends are awaited individually; Kafka's default linger must not exceed the 30s delivery budget.
         producerProperties.putIfAbsent(ProducerConfig.LINGER_MS_CONFIG, 0);
 
@@ -76,6 +77,7 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        kafkaProperties.getSecurity().applyTo(producerProperties);
         // Sends are awaited individually; Kafka's default linger must not exceed the 30s delivery budget.
         producerProperties.putIfAbsent(ProducerConfig.LINGER_MS_CONFIG, 0);
 

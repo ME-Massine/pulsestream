@@ -12,7 +12,7 @@
 # decides success. See validate-dlq-pipeline.ps1 for the same pattern applied to
 # docker exec.
 function Invoke-Kubectl {
-    param([Parameter(Mandatory)] [string[]] $KubectlArgs)
+    param([Parameter(Mandatory)] [string[]] $KubectlArgs, [string] $InputText)
 
     # Merging stderr is not enough on its own: with $ErrorActionPreference set
     # to Stop, PowerShell turns each native stderr line into a terminating
@@ -22,7 +22,11 @@ function Invoke-Kubectl {
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = & kubectl @KubectlArgs 2>&1 | ForEach-Object { $_.ToString() }
+        if ($PSBoundParameters.ContainsKey("InputText")) {
+            $output = $InputText | & kubectl @KubectlArgs 2>&1 | ForEach-Object { $_.ToString() }
+        } else {
+            $output = & kubectl @KubectlArgs 2>&1 | ForEach-Object { $_.ToString() }
+        }
         $exitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousPreference
@@ -133,6 +137,58 @@ function Get-ServiceConnectivityProbeLabels {
     }
 }
 
+# Mount Secret references in the Pod. Keep generated CLI properties inside the container.
+function Start-KafkaCredentialPod {
+    param(
+        [Parameter(Mandatory)] [string] $Namespace,
+        [Parameter(Mandatory)] [string] $PodName,
+        [Parameter(Mandatory)] [string] $Image,
+        [Parameter(Mandatory)] [string] $Command,
+        [Parameter(Mandatory)] [string] $KafkaUserSecret,
+        [Parameter(Mandatory)] [string] $KafkaClusterName,
+        [hashtable] $PodLabels = @{}
+    )
+
+    $setup = @'
+set -e
+umask 077
+cat > /tmp/pulsestream-kafka.properties <<'EOF'
+security.protocol=SASL_SSL
+sasl.mechanism=SCRAM-SHA-512
+ssl.truststore.type=PEM
+ssl.truststore.location=/etc/kafka-ca/ca.crt
+ssl.endpoint.identification.algorithm=https
+request.timeout.ms=10000
+default.api.timeout.ms=20000
+EOF
+printf 'sasl.jaas.config=%s\n' "$(cat /etc/kafka-user/sasl.jaas.config)" >> /tmp/pulsestream-kafka.properties
+'@
+    $scriptText = ($setup + "`n" + $Command) -replace "`r`n", "`n"
+    $pod = @{
+        apiVersion = "v1"
+        kind = "Pod"
+        metadata = @{ name = $PodName; namespace = $Namespace; labels = $PodLabels }
+        spec = @{
+            restartPolicy = "Never"
+            automountServiceAccountToken = $false
+            containers = @(@{
+                name = "client"
+                image = $Image
+                command = @("bash", "-c", $scriptText)
+                volumeMounts = @(
+                    @{ name = "kafka-user"; mountPath = "/etc/kafka-user"; readOnly = $true },
+                    @{ name = "kafka-ca"; mountPath = "/etc/kafka-ca"; readOnly = $true }
+                )
+            })
+            volumes = @(
+                @{ name = "kafka-user"; secret = @{ secretName = $KafkaUserSecret; items = @(@{ key = "sasl.jaas.config"; path = "sasl.jaas.config" }) } },
+                @{ name = "kafka-ca"; secret = @{ secretName = "$KafkaClusterName-cluster-ca-cert"; items = @(@{ key = "ca.crt"; path = "ca.crt" }) } }
+            )
+        }
+    }
+    Invoke-Kubectl -KubectlArgs @("create", "-f", "-") -InputText ($pod | ConvertTo-Json -Depth 12 -Compress)
+}
+
 # Runs a command from a short-lived pod that is NOT one of the pods under test.
 # This is the point of the connectivity checks: running a Kafka CLI command
 # inside a broker pod would pass even if the Services were broken, because the
@@ -153,6 +209,8 @@ function Invoke-KafkaClientCommand {
         # bash, so validate-service-connectivity.ps1 runs its probes with sh.
         # base64 is a busybox applet there, so the decode below still works.
         [string] $Shell = "bash",
+        [string] $KafkaUserSecret,
+        [string] $KafkaClusterName = "pulsestream",
         [int] $TimeoutSeconds = 300
     )
 
@@ -186,7 +244,12 @@ function Invoke-KafkaClientCommand {
         "--command", "--",
         $Shell, "-c", "echo $encodedCommand | base64 -d | $Shell"
     )
-    $created = Invoke-Kubectl -KubectlArgs $createArgs
+    $created = if ($KafkaUserSecret) {
+        Start-KafkaCredentialPod -Namespace $Namespace -PodName $PodName -Image $Image `
+            -Command $Command -KafkaUserSecret $KafkaUserSecret -KafkaClusterName $KafkaClusterName -PodLabels $PodLabels
+    } else {
+        Invoke-Kubectl -KubectlArgs $createArgs
+    }
 
     if ($created.ExitCode -ne 0) {
         return [pscustomobject]@{ ExitCode = $created.ExitCode; Output = $created.Output }
@@ -226,4 +289,4 @@ function Invoke-KafkaClientCommand {
     }
 }
 
-Export-ModuleMember -Function Invoke-Kubectl, Invoke-KubectlChecked, Invoke-KubectlJsonChecked, Get-KubectlJsonPath, Get-ReadyPodNames, Get-ServiceConnectivityProbeLabels, Invoke-KafkaClientCommand
+Export-ModuleMember -Function Invoke-Kubectl, Invoke-KubectlChecked, Invoke-KubectlJsonChecked, Get-KubectlJsonPath, Get-ReadyPodNames, Get-ServiceConnectivityProbeLabels, Start-KafkaCredentialPod, Invoke-KafkaClientCommand

@@ -75,19 +75,29 @@ function Start-AutoscalingLoadPod {
         [Parameter(Mandatory)] [string] $PodName,
         [Parameter(Mandatory)] [string] $Image,
         [Parameter(Mandatory)] [string] $Command,
-        [Parameter(Mandatory)] [string] $Shell
+        [Parameter(Mandatory)] [string] $Shell,
+        [string] $KafkaUserSecret,
+        [string] $KafkaClusterName
     )
 
-    $bootstrap = New-AutoscalingLoadBootstrapCommand -Command $Command -Shell $Shell
-    $result = Invoke-Kubectl -KubectlArgs @(
-        "run", $PodName,
-        "--namespace", $Namespace,
-        "--restart=Never",
-        "--labels", $LoadPodLabel,
-        "--image", $Image,
-        "--command", "--",
-        $Shell, "-c", $bootstrap
-    )
+    $result = if ($KafkaUserSecret) {
+        $labelParts = $LoadPodLabel -split "=", 2
+        $labels = @{}
+        $labels[$labelParts[0]] = $labelParts[1]
+        Start-KafkaCredentialPod -Namespace $Namespace -PodName $PodName -Image $Image -Command $Command `
+            -KafkaUserSecret $KafkaUserSecret -KafkaClusterName $KafkaClusterName -PodLabels $labels
+    } else {
+        $bootstrap = New-AutoscalingLoadBootstrapCommand -Command $Command -Shell $Shell
+        Invoke-Kubectl -KubectlArgs @(
+            "run", $PodName,
+            "--namespace", $Namespace,
+            "--restart=Never",
+            "--labels", $LoadPodLabel,
+            "--image", $Image,
+            "--command", "--",
+            $Shell, "-c", $bootstrap
+        )
+    }
 
     if ($result.ExitCode -ne 0) {
         throw "Could not start load pod '$PodName' for run '$RunId'. $($result.Output)"

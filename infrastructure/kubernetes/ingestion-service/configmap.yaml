@@ -29,6 +29,8 @@ data:
   # `pulsestream` in infrastructure/kubernetes/kafka/kafka-cluster.yaml (ADR
   # 0005). It is not a free choice: renaming that resource renames this Service.
   PULSESTREAM_KAFKA_BOOTSTRAP_SERVERS: "pulsestream-kafka-bootstrap:9092"
+  PULSESTREAM_KAFKA_SECURITY_PROTOCOL: "SASL_SSL"
+  PULSESTREAM_KAFKA_TRUSTSTORE_LOCATION: "/etc/pulsestream/kafka/ca.crt"
   # OTLP endpoint for trace export (#157). Overrides the localhost default in
   # application.yml, which is correct for Compose (the service and Jaeger share
   # a host) and reaches nothing in a pod.

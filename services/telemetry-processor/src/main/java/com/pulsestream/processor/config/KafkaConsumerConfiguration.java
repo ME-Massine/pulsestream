@@ -41,6 +41,7 @@ public class KafkaConsumerConfiguration {
         consumerProperties.putAll(kafkaProperties.getConsumer().getProperties());
         // State advances before the listener returns; only the container may commit offsets.
         consumerProperties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        kafkaProperties.getSecurity().applyTo(consumerProperties);
         return new DefaultKafkaConsumerFactory<>(consumerProperties);
     }
 
@@ -56,6 +57,10 @@ public class KafkaConsumerConfiguration {
         factory.setConcurrency(kafkaProperties.getConsumer().getConcurrency());
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.RECORD);
         factory.getContainerProperties().setSyncCommits(true);
+        // Without an interval, one authentication or authorization error stops the container for good.
+        factory.getContainerProperties().setAuthExceptionRetryInterval(
+                kafkaProperties.getConsumer().getAuthExceptionRetryInterval()
+        );
         factory.setCommonErrorHandler(new CommonContainerStoppingErrorHandler());
 
         return factory;
@@ -80,6 +85,7 @@ public class KafkaConsumerConfiguration {
         consumerProperties.put(JacksonJsonDeserializer.TRUSTED_PACKAGES, DeadLetterEvent.class.getPackageName());
 
         consumerProperties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        kafkaProperties.getSecurity().applyTo(consumerProperties);
         return new DefaultKafkaConsumerFactory<>(consumerProperties);
     }
 
@@ -96,6 +102,11 @@ public class KafkaConsumerConfiguration {
         factory.setConcurrency(kafkaProperties.getConsumer().getConcurrency());
         factory.getContainerProperties().setAckMode(ContainerProperties.AckMode.RECORD);
         factory.getContainerProperties().setSyncCommits(true);
+        // A fatal stop bypasses the error handler below and would leave the replay session active.
+        // Retrying keeps the run resumable, and an operator can still stop it.
+        factory.getContainerProperties().setAuthExceptionRetryInterval(
+                kafkaProperties.getConsumer().getAuthExceptionRetryInterval()
+        );
 
         // Bounded replay (#125) primarily stops when the listener reaches the per-partition end
         // offsets captured at trigger time. Idle events are the fallback: DlqReplayService stops

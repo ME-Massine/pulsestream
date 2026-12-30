@@ -67,10 +67,15 @@ explicit same-namespace identity to admit the operational probe to
 `telemetry-processor:8082` while keeping ordinary pods blocked.
 
 ```powershell
-pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace>
+pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace> -KafkaUserSecret kafka-diagnostics
 # Skip a delegated leg when validating it on its own:
 pwsh scripts/validate-service-connectivity.ps1 -Namespace <namespace> -SkipKafka
 ```
+
+The Kafka leg authenticates as a temporary KafkaUser. Create `kafka-diagnostics`
+with the permissions listed in the
+[production credentials runbook](kafka/production-credentials.md#validate-and-collect-evidence).
+The run stops immediately if `-KafkaUserSecret` is missing and `-SkipKafka` is not set.
 
 A default run fails if Postgres is not deployed in the namespace: without it
 database connectivity cannot be proved, and #146 requires that proof. On an

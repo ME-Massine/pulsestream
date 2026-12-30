@@ -1,0 +1,85 @@
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ingestion-service
+  labels:
+    strimzi.io/cluster: pulsestream
+spec:
+  authentication:
+    type: scram-sha-512
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: ingestion-service-kafka-password
+          key: password
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: telemetry.events.raw
+          patternType: literal
+        operations:
+          - Write
+      - resource:
+          type: topic
+          name: telemetry.events.dlq
+          patternType: literal
+        operations:
+          - Write
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: telemetry-processor
+  labels:
+    strimzi.io/cluster: pulsestream
+spec:
+  authentication:
+    type: scram-sha-512
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: telemetry-processor-kafka-password
+          key: password
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: telemetry.events.raw
+          patternType: literal
+        operations:
+          - Read
+          - Write
+      - resource:
+          type: topic
+          name: telemetry.events.processed
+          patternType: literal
+        operations:
+          - Write
+      - resource:
+          type: topic
+          name: telemetry.events.anomalies
+          patternType: literal
+        operations:
+          - Write
+      - resource:
+          type: topic
+          name: telemetry.events.dlq
+          patternType: literal
+        operations:
+          - Read
+          - Write
+      - resource:
+          type: group
+          name: telemetry-processor
+          patternType: literal
+        operations:
+          - Read
+      - resource:
+          type: group
+          name: telemetry-processor-dlq-replay
+          patternType: literal
+        operations:
+          - Read

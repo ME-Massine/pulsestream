@@ -23,7 +23,7 @@ One **self-contained policy per service**. Each sets `policyTypes: [Ingress, Egr
 
 Two rules apply throughout:
 
-- **Selectors target one workload by its `app.kubernetes.io/name`**, never `app.kubernetes.io/part-of: pulsestream`. A platform-wide selector would also select the Strimzi-managed Kafka pods and the Postgres pod and cut off their traffic. Kafka and Postgres are deliberately **not** policed here — securing the broker listener is a separate concern (#275), and Postgres is provisioned separately.
+- **Selectors target one workload by its `app.kubernetes.io/name`**, never `app.kubernetes.io/part-of: pulsestream`. A platform-wide selector would also select the Strimzi-managed Kafka pods and the Postgres pod and cut off their traffic. Kafka and Postgres are deliberately **not** policed here — the broker listener independently requires TLS and SCRAM (#275), and Postgres is provisioned separately.
 - **DNS egress is always allowed.** With egress default-denied, a pod that cannot reach CoreDNS cannot resolve any name, and every outbound connection fails at lookup. Each policy allows UDP/TCP 53 to the `kube-dns` pods in `kube-system`.
 
 ### Effective posture
@@ -157,7 +157,7 @@ kubectl run np-egress --rm -it --restart=Never \
 
 Each is a separate concern:
 
-- **Kafka listener security** — TLS and authentication on the broker listener (#275). These policies restrict *who can open a TCP connection* to the brokers; they do not encrypt or authenticate it.
+- **Kafka listener security** is enforced by the broker independently of these policies. See the [production credentials runbook](../kafka/production-credentials.md).
 - **Ingestion authentication / TLS** — securing the external ingest entry point (#273). 8081 stays open at the network layer here.
 - **Service mesh and zero-trust / mTLS** — explicitly out of scope for #147.
 - **Policies for infrastructure pods** — Kafka, Postgres, and (later) the observability stack are not selected by these policies.
