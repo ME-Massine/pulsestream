@@ -288,7 +288,10 @@ docker buildx imagetools inspect \
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set:
+5. Apply the manifest set. If the cluster still runs the plaintext Kafka listener,
+   stop here and continue with the
+   [Kafka credentials cutover](../../infrastructure/kubernetes/kafka/production-credentials.md#cut-over-an-existing-cluster).
+   The service manifests need Secrets and a listener that the cutover creates.
 
    ```bash
    kubectl apply -f infrastructure/kubernetes/ingestion-service/
@@ -330,6 +333,10 @@ probes, resources and ConfigMap references pointed at it.
 kubectl rollout undo deployment/query-service
 kubectl rollout status deployment/query-service
 ```
+
+Neither rollback below crosses the Kafka TLS cutover on its own. To return to a
+release that used the plaintext listener, follow the rollback in the
+[cutover procedure](../../infrastructure/kubernetes/kafka/production-credentials.md#cut-over-an-existing-cluster).
 
 **The full previous release**, from the repository:
 

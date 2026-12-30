@@ -8,7 +8,7 @@ Cluster-level metrics collection for the platform services (#154).
 
 Prometheus is installed as an add-on from a chart rather than vendored as raw manifests, matching how `metrics-server`, the Strimzi operator and `prometheus-adapter` are handled in this repository. Only the values file is version-controlled; the chart is fetched at install time.
 
-This is the **cluster** path. The Compose stack keeps its own Prometheus (`infrastructure/docker/prometheus/prometheus.yml`, validated by `scripts/validate-prometheus-metrics.ps1`), which is unchanged and still the local-development path. Its static host target produces no `namespace`/`pod` labels, so it is unusable in a cluster — the configuration here uses pod discovery for that reason.
+This is the **cluster** path. The Compose stack keeps its own Prometheus (`infrastructure/docker/prometheus/prometheus.yml`, validated by `scripts/validate-prometheus-metrics.ps1`), which is the local-development path. Its static host targets produce no `namespace`/`pod` labels, so it is unusable in a cluster — the configuration here uses pod discovery for that reason.
 
 ## Install
 
@@ -30,30 +30,34 @@ The release name and namespace are **not** free choices. `prometheus` in `monito
 | `prometheus` | Prometheus' own `/metrics` | Proves the server is collecting even when no platform workload is deployed. |
 | `ingestion-service` | `/actuator/prometheus` on every `ingestion-service` pod, port `http` (8081) | Service metrics, and the source of the `http_requests_per_second` custom metric (#152). |
 | `query-service` | `/actuator/prometheus` on every `query-service` pod, port `http` (8083) | Service metrics. |
+| `telemetry-processor` | `/metrics` on every processor pod, port `http` (8082) | Processing, persistence, publication and replay metrics. |
+| `kafka-exporter` | `/metrics` on the Strimzi exporter pod, port `tcp-prometheus` (9404) | Committed-offset lag by partition for the processor's raw group. |
 
-Both service jobs use `kubernetes_sd_configs` with `role: pod` rather than a static or Service target: one target per replica, and each series carries `namespace` and `pod`. Those two labels are what `prometheus-adapter` maps a metric onto a pod with — a Service target would load-balance across replicas and produce one anonymous series that the adapter cannot use.
+Service jobs use `kubernetes_sd_configs` with `role: pod` rather than a static or Service target: one target per replica, and each series carries `namespace` and `pod`. Those two labels are what `prometheus-adapter` maps a metric onto a pod with — a Service target would load-balance across replicas and produce one anonymous series that the adapter cannot use.
 
 The chart's own default jobs (API server, kubelet, cAdvisor, annotation-driven pod and endpoint discovery) are disabled key by key in the values file. Nothing in this repository consumes them, and `scrapeConfigs` is a map that Helm merges rather than replaces, so a default left un-disabled would silently stay enabled.
 
-### telemetry-processor is not scraped
-
-Its actuator surface — including the state-changing `dlqreplay` endpoint (#125) — is served on a separate management port bound to loopback by default, so `/actuator/prometheus` is not reachable from the pod network. A scrape job for it would be a permanently failing target. Making it scrapable means exposing that management port and putting a matching NetworkPolicy rule in front of it, which is a service and isolation change rather than a Prometheus change.
+The processor serves read-only metrics on `8082/metrics`. The
+`dlqreplay` actuator endpoint uses its separate loopback management port.
+The processor NetworkPolicy admits the Helm Prometheus server's labelled
+pods in `monitoring` to the main port.
 
 ### NetworkPolicies and an enforcing CNI
 
 `ingestion-service` admits its `http` port from **any** peer, so it is scraped from any namespace regardless of CNI.
 
-`query-service` admits its `http` port from the same namespace, plus one narrowly-scoped exception for this Prometheus: [`../network-policies/query-service.yaml`](../network-policies/query-service.yaml) carries an ingress rule admitting only pods in the `monitoring` namespace that also carry the chart's own server-pod labels (`app.kubernetes.io/name=prometheus`, `app.kubernetes.io/component=server`, `app.kubernetes.io/instance=prometheus` - verified against `helm template` for `prometheus-community/prometheus` 29.27.0). That rule is what lets a Prometheus installed as documented above scrape `query-service` on a cluster whose CNI enforces NetworkPolicy (Calico, Cilium); it does not admit any other pod placed in `monitoring`. On kind/kindnet and Docker Desktop, which do not enforce NetworkPolicy, `query-service` was already reachable regardless.
+`query-service` admits its `http` port from the same namespace, plus one narrowly-scoped exception for this Prometheus: [`../network-policies/query-service.yaml`](../network-policies/query-service.yaml) carries an ingress rule admitting only pods in the `monitoring` namespace that also carry the chart's own server-pod labels (`app.kubernetes.io/name=prometheus`, `app.kubernetes.io/component=server`, `app.kubernetes.io/instance=prometheus` - verified against `helm template` for `prometheus-community/prometheus` 29.27.0). That rule is what lets a Prometheus installed as documented above scrape `query-service` on a cluster whose CNI enforces NetworkPolicy (Calico, Cilium); it does not admit any other pod placed in `monitoring`. kind v0.31.0 includes NetworkPolicy enforcement.
 
 Renaming the release or moving it to another namespace breaks this the same way it breaks `prometheus.url` above: the peer labels or the namespace name would no longer match, and `query-service`'s targets would go back to a connection error on an enforcing CNI. Keep the three identifiers (release `prometheus`, namespace `monitoring`, and the chart's own server-pod labels) in sync with [`../network-policies/query-service.yaml`](../network-policies/query-service.yaml) if you change any of them.
 
 ## Validate
 
 ```bash
+# Send telemetry first so the processor has committed offsets.
 pwsh ./scripts/validate-prometheus-kubernetes.ps1
 ```
 
-Checks, in order, that the server is running with its Service, that the **applied** scrape configuration has the documented shape, that Prometheus answers queries, that every job has healthy targets, and that the service jobs produce real `jvm_info` series carrying `namespace` and `pod`. It reaches Prometheus through the API server's Service proxy, so nothing has to be exposed and no port-forward is left running.
+Checks, in order, that the server is running with its Service, that the **applied** scrape configuration has the documented shape, that Prometheus answers queries, that every job has healthy targets, that the service jobs produce `jvm_info` series carrying `namespace` and `pod`, and that the exporter reports group lag by partition. It reaches Prometheus through the API server's Service proxy, so nothing has to be exposed and no port-forward is left running.
 
 By hand:
 

@@ -19,7 +19,21 @@ kubectl apply -f infrastructure/kubernetes/telemetry-processor/configmap.yaml \
   -f infrastructure/kubernetes/telemetry-processor/hpa.yaml
 ```
 
+The Deployment also needs two Secrets that Strimzi generates: `telemetry-processor` and `pulsestream-cluster-ca-cert`. Complete the [Kafka credentials runbook](../kafka/production-credentials.md) first. On a cluster that still runs the plaintext listener, apply these manifests only at the step the runbook gives.
+
 Provision the real `telemetry-processor-secret` separately, out-of-band, before applying the manifests above — see `secret.example.yaml` for its shape. Never `kubectl apply -f secret.example.yaml` directly.
+
+## Readiness and the raw listener
+
+`/readyz` fails while the raw telemetry listener is stopped or is retrying a Kafka
+authentication or authorization error. The listener retries every 10 seconds
+(`PULSESTREAM_KAFKA_CONSUMER_AUTH_EXCEPTION_RETRY_INTERVAL`) and resumes when the
+KafkaUser and its ACLs are valid again. A changed password also needs a Deployment
+restart, because the pod reads it at startup. `/livez` is unaffected, and an
+unreachable broker alone does not fail readiness.
+
+A listener that stopped on a processing failure stays stopped and not Ready. Repair
+the cause and restart the pod.
 
 ## PostgreSQL migrations
 

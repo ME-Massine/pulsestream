@@ -137,4 +137,18 @@ function Get-ServiceProbeResult {
     }
 }
 
-Export-ModuleMember -Function Get-CurlExitCodeMeaning, ConvertTo-ServiceTarget, Get-PostgresEndpoint, Get-ServiceProbeResult
+# Required topics missing from `kafka-topics.sh --list` output. Kafka leaves out
+# topics the caller may not describe, so a missing name means "absent or not
+# visible". Whole lines are compared: a longer topic name, or an error message
+# that mentions the topic, must not count as the topic being listed.
+function Get-UnlistedTopic {
+    param(
+        [AllowEmptyString()] [string] $ListOutput,
+        [Parameter(Mandatory)] [string[]] $RequiredTopics
+    )
+
+    $listed = @($ListOutput -split "\r?\n" | ForEach-Object { $_.Trim() })
+    return @($RequiredTopics | Where-Object { $listed -cnotcontains $_ })
+}
+
+Export-ModuleMember -Function Get-UnlistedTopic, Get-CurlExitCodeMeaning, ConvertTo-ServiceTarget, Get-PostgresEndpoint, Get-ServiceProbeResult

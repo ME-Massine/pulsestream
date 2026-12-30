@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -111,7 +112,8 @@ class DlqReplayConcurrentReplayIntegrationTest {
             return null;
         }).when(publisher).publish(any());
 
-        DlqReplaySession session = new DlqReplaySession();
+        var metrics = new SimpleMeterRegistry();
+        DlqReplaySession session = new DlqReplaySession(metrics);
         Set<TopicPartition> observedIdlePartitions = ConcurrentHashMap.newKeySet();
 
         TelemetryProcessorKafkaProperties properties = replayProperties();
@@ -187,6 +189,8 @@ class DlqReplayConcurrentReplayIntegrationTest {
                 .isFalse();
 
         container.stop();
+        assertThat(metrics.get("pulsestream.replay.runs").tag("outcome", "completed").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.replay.runs").tag("outcome", "failed").counter().count()).isZero();
     }
 
     private TelemetryProcessorKafkaProperties replayProperties() {

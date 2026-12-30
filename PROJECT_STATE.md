@@ -109,6 +109,10 @@ The configuration is managed via [infrastructure/docker/docker-compose.yml](infr
     See [database migrations](docs/architecture/database-migrations.md).
 
 ### Observability and Monitoring (Phase 4)
+*   Telemetry pipeline metrics (#272) cover ingestion, committed processing,
+    persistence, publication retries, DLQ, and replay. Compose and Strimzi Kafka
+    exporters provide processor group lag. See the
+    [metric contract and rollout](docs/architecture/pipeline-metrics.md).
 *   Spring Boot actuator health and Prometheus metrics endpoints in both runtime services.
 *   Prometheus scrape configuration for the local stack.
 *   Version-controlled Grafana dashboards (`observability/grafana/dashboards/`) provisioned automatically in the local stack and deployed in-cluster.

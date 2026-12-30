@@ -46,7 +46,7 @@ Version pairing matters on upgrade: the operator version determines which Kafka 
 
 | File | Purpose |
 | :--- | :------ |
-| `kafka-cluster.yaml` | The `Kafka` resource — cluster-wide broker config, the internal listener, and the pinned Kafka version |
+| `kafka-cluster.yaml` | The Kafka Exporter for processor lag and the `Kafka` resource — cluster-wide broker config, the internal listener, and the pinned Kafka version |
 | `kafka-node-pool.yaml` | The `KafkaNodePool` resource — how many nodes, which roles, storage, and resources |
 | `users.yaml` | Service Kafka identities and scoped ACLs |
 | `topics.yaml` | The four platform topics as `KafkaTopic` resources, reconciled by the Topic Operator |
@@ -224,7 +224,7 @@ Prerequisites: the cluster above is deployed, and `ingestion-service` and `telem
 - the `Kafka` resource reports `Ready` and every broker pod reports `Ready`
 - **every broker is queried individually** over its own `pulsestream-kafka-brokers` DNS name, rather than once through the bootstrap Service — a single bootstrap query is answered by whichever broker the client reached, so a broker that accepts no client connections stays invisible to it
 - all brokers report the **same cluster id** — three brokers that formed three separate single-node clusters would each answer happily, and only the differing ids expose it
-- no under-replicated and no unavailable partitions anywhere in the cluster, including the internal topics
+- no under-replicated and no unavailable partitions in any topic the diagnostics user can describe. The run fails unless that covers the four platform topics and `__consumer_offsets`, because Kafka silently omits topics the user may not describe (`-RequiredTopics`)
 
 **Message flow**
 

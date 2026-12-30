@@ -21,7 +21,7 @@ Import-Module (Join-Path $PSScriptRoot "PulseStreamValidation.psm1")
 # scripts/validate-prometheus-metrics.ps1 and the queries in the README select
 # on, so they are fixed here rather than spelled out per call site.
 function Get-PrometheusServiceJobNames {
-    return @("ingestion-service", "query-service")
+    return @("ingestion-service", "query-service", "telemetry-processor")
 }
 
 # Prometheus scraping itself. Kept separate from the service jobs because it
@@ -134,7 +134,20 @@ function Confirm-PrometheusScrapeConfig {
         -SuccessMessage "$Description scrapes Prometheus itself (job '$selfJobName')" `
         -FailureMessage "$Description has no '$selfJobName' job. Without it there is no target that proves the server is collecting when no platform workload is deployed"
 
-    foreach ($jobName in Get-PrometheusServiceJobNames) {
+    foreach ($jobName in (@(Get-PrometheusServiceJobNames) + @("kafka-exporter"))) {
+        $metricsPath = "/actuator/prometheus"
+        $portName = "http"
+        $podLabel = "__meta_kubernetes_pod_label_app_kubernetes_io_name"
+        $podLabelValue = $jobName
+        if ($jobName -in @("telemetry-processor", "kafka-exporter")) {
+            $metricsPath = "/metrics"
+        }
+        if ($jobName -eq "kafka-exporter") {
+            $portName = "tcp-prometheus"
+            $podLabel = "__meta_kubernetes_pod_label_strimzi_io_name"
+            $podLabelValue = "pulsestream-kafka-exporter"
+        }
+
         $job = Get-PrometheusScrapeJob -Config $Config -JobName $jobName
 
         Confirm-Condition `
@@ -143,9 +156,9 @@ function Confirm-PrometheusScrapeConfig {
             -FailureMessage "$Description has no scrape job named '$jobName'; that service's metrics would never be collected"
 
         Confirm-Condition `
-            -Condition ($job.metrics_path -eq "/actuator/prometheus") `
-            -SuccessMessage "'$jobName' scrapes /actuator/prometheus" `
-            -FailureMessage "'$jobName' scrapes metrics_path '$($job.metrics_path)', not '/actuator/prometheus'. Spring Boot Actuator exposes the exposition format there and nowhere else, so every scrape would 404"
+            -Condition ($job.metrics_path -eq $metricsPath) `
+            -SuccessMessage "'$jobName' scrapes $metricsPath" `
+            -FailureMessage "'$jobName' scrapes metrics_path '$($job.metrics_path)', not '$metricsPath'"
 
         # Pod discovery rather than a static or Service target: one target per
         # replica, each carrying the pod identity the adapter maps metrics onto.
@@ -156,14 +169,14 @@ function Confirm-PrometheusScrapeConfig {
             -FailureMessage "'$jobName' has no kubernetes_sd_configs entry with role 'pod'. A static or Service target load-balances across replicas and produces series without pod identity, which prometheus-adapter cannot use"
 
         Confirm-Condition `
-            -Condition (Test-RelabelKeepsLabel -Job $job -SourceLabel "__meta_kubernetes_pod_label_app_kubernetes_io_name" -Regex $jobName) `
-            -SuccessMessage "'$jobName' keeps only pods labelled app.kubernetes.io/name=$jobName" `
-            -FailureMessage "'$jobName' has no keep rule on __meta_kubernetes_pod_label_app_kubernetes_io_name matching '$jobName'. Pod discovery returns every visible pod, so without it the job would scrape unrelated workloads"
+            -Condition (Test-RelabelKeepsLabel -Job $job -SourceLabel $podLabel -Regex $podLabelValue) `
+            -SuccessMessage "'$jobName' keeps only pods matching $podLabel=$podLabelValue" `
+            -FailureMessage "'$jobName' has no keep rule on $podLabel matching '$podLabelValue'. Pod discovery returns every visible pod, so without it the job would scrape unrelated workloads"
 
         Confirm-Condition `
-            -Condition (Test-RelabelKeepsLabel -Job $job -SourceLabel "__meta_kubernetes_pod_container_port_name" -Regex "http") `
-            -SuccessMessage "'$jobName' keeps only the 'http' container port" `
-            -FailureMessage "'$jobName' has no keep rule on __meta_kubernetes_pod_container_port_name matching 'http'. A pod with several container ports becomes one target per port, and the extra targets fail every scrape"
+            -Condition (Test-RelabelKeepsLabel -Job $job -SourceLabel "__meta_kubernetes_pod_container_port_name" -Regex $portName) `
+            -SuccessMessage "'$jobName' keeps only the '$portName' container port" `
+            -FailureMessage "'$jobName' has no keep rule on __meta_kubernetes_pod_container_port_name matching '$portName'. A pod with several container ports becomes one target per port, and the extra targets fail every scrape"
 
         foreach ($labelPair in @(
             @{ Meta = "__meta_kubernetes_namespace"; Target = "namespace" },

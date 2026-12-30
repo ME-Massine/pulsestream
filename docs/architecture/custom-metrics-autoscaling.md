@@ -6,7 +6,7 @@
 
 This document defines that adapter path and is the design record for issue #152. It covers which advanced metric each service scales on, which component exposes it to the Kubernetes HPA, what has to exist in the cluster before any of it works, and what is deliberately not delivered yet.
 
-The configuration that implements it lives in [`infrastructure/kubernetes/autoscaling/`](../../infrastructure/kubernetes/autoscaling/). One HPA consumes an advanced metric: `ingestion-service`, on request rate. Consumer lag is specified here in full but no HPA consumes it, for reasons in [Consumer lag: specified, not applied](#consumer-lag-specified-not-applied).
+The configuration that implements it lives in [`infrastructure/kubernetes/autoscaling/`](../../infrastructure/kubernetes/autoscaling/). One HPA consumes an advanced metric: `ingestion-service`, on request rate. Consumer lag is specified here in full but no HPA consumes it, for reasons in [Consumer lag availability](#consumer-lag-availability).
 
 Nothing here re-tunes the thresholds in the strategy document. As there, every number is a documented starting point to be corrected by measurement (issue #153), not a calibrated value.
 
@@ -46,21 +46,15 @@ sum(rate(http_server_requests_seconds_count{namespace="default",pod=~"ingestion-
 
 A 2-minute window is a deliberate compromise. Shorter (30s) tracks bursts closely but makes the HPA react to single-scrape noise; longer (5m) is stable but delays scale-up past the point where the backlog is already growing. Two minutes covers eight 15-second scrapes.
 
-### Consumer lag: specified, not applied
+### Consumer lag availability
 
-Lag is the right signal for the processor and this document specifies its adapter rule in full, but no HPA consumes it in this change. Two reasons, neither of them inside the scope of #152:
-
-1. **The metric does not exist yet.** No component in the cluster exports `kafka_consumergroup_lag`. The Kafka CR (`infrastructure/kubernetes/kafka/kafka-cluster.yaml`) enables only the Topic Operator; Strimzi's Kafka Exporter is not configured, and the services do not export lag themselves (issue #272). Nothing downstream can be built on a series that is not produced.
-2. **The gain is one replica step.** `telemetry-processor` already autoscales on CPU within `[2, 3]` (issue #151), and 3 is the partition count, not a tuning choice. A backlog signal earns its complexity across a wide range; across a single step, the choice of signal changes *when* the one scale event happens, not how far it goes.
-
-Anomaly history now uses tenant/device partitioning and bounded shared PostgreSQL
-state (#269), so scale events recover history rather than discarding local maps.
-Complete the [coordinated key cutover](anomaly-detection.md) before rollout. Key
-capacity and database pressure can stop consumption; a lag-based HPA cannot
-repair those failures by adding replicas. The existing three-partition ceiling
-and CPU HPA bounds remain unchanged.
-
-So the lag rule ships in the adapter configuration, where it matches no series and is inert, and the HPA does not. When #272 lands, the remaining work is one manifest and a measured threshold, not a redesign.
+Strimzi Kafka Exporter exposes `kafka_consumergroup_lag` for the raw
+telemetry topic and processor consumer group (#272). The adapter defines an
+external metric that sums the group's lag across partitions. The processor
+continues scaling on CPU within its two-to-three replica range. Measure the
+target under #277 before adding a lag-based HPA. Database stalls and exhausted
+anomaly state capacity can also raise lag. See the
+[pipeline metric contract](pipeline-metrics.md) for diagnostic signals.
 
 ---
 
@@ -133,7 +127,7 @@ So the two metrics on the HPA are set to cross at roughly the same load *if* a r
 
 In addition to the prerequisites in the strategy document (`metrics-server`, CPU requests on every autoscaled pod):
 
-1. **Prometheus must run in the cluster and scrape the service pods.** The repository's Prometheus configuration today is Compose-only (`infrastructure/docker/prometheus/prometheus.yml`) and scrapes a static host target. An in-cluster Prometheus with pod discovery is a prerequisite of this path and is not delivered by #152 — see [`infrastructure/kubernetes/autoscaling/README.md`](../../infrastructure/kubernetes/autoscaling/README.md) for the minimum it must satisfy: the `namespace` and `pod` labels must be present on the series, or the adapter cannot map a metric to a pod.
+1. **Prometheus must run in the cluster and scrape the service pods.** The in-cluster Prometheus uses pod discovery — see [`infrastructure/kubernetes/autoscaling/README.md`](../../infrastructure/kubernetes/autoscaling/README.md) for the minimum it must satisfy: the `namespace` and `pod` labels must be present on the series, or the adapter cannot map a metric to a pod.
 2. **prometheus-adapter must be installed and its `APIService` Available.** `custom.metrics.k8s.io/v1beta1` is served by exactly one thing in a cluster. If another adapter is already registered, installing a second one silently takes the API over.
 3. **The adapter's rules must match the metric names the services actually export.** A rule that matches no series produces no error — the metric simply does not appear in the API, and the HPA reports `<unknown>`.
 
@@ -182,7 +176,7 @@ The structural test reads the committed manifest and asserts the same things the
 ## Limitations
 
 - **No calibrated target.** 50 rps/replica is derived from the CPU target, not measured. Issue #153 replaces it.
-- **The preferred signal is still absent.** Consumer lag remains unexported (#272), so the metric this document argues is the right one for a consumer is not in use anywhere. `telemetry-processor` continues to scale on CPU, under-reacting to a backlog that does not raise CPU.
+- **Processor scaling still uses CPU.** Consumer lag is scraped and visible in Grafana. #277 supplies the workload measurements for evaluating a lag target.
 - **In-cluster Prometheus is a prerequisite, not a deliverable.** Until it exists, the adapter configuration here is inert and the custom-metrics HPA must not be applied.
 - **The metrics pipeline is a single point of dependency.** Prometheus is one instance; when it is down the HPA loses the custom metric. The failure mode is bounded (no scale-down, CPU still scales up), but it is a real reduction in autoscaling quality.
 - **Metric age.** A step change in load takes 30–150 seconds to be fully visible to the HPA. Bursts shorter than that are absorbed by replicas already running, not by scaling.

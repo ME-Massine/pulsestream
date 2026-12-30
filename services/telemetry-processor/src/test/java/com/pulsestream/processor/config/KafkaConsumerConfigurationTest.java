@@ -2,17 +2,21 @@ package com.pulsestream.processor.config;
 
 import com.pulsestream.processor.model.DeadLetterEvent;
 import com.pulsestream.processor.service.DlqReplaySession;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.config.types.Password;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.ApplicationContext;
+import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import tools.jackson.databind.json.JsonMapper;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -22,6 +26,7 @@ class KafkaConsumerConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(TestConfiguration.class)
+            .withBean(SimpleMeterRegistry.class, SimpleMeterRegistry::new)
             .withBean(DlqReplaySession.class)
             .withPropertyValues(
                     "pulsestream.kafka.bootstrap-servers=localhost:9092",
@@ -62,6 +67,20 @@ class KafkaConsumerConfigurationTest {
                         .containsEntry("ssl.endpoint.identification.algorithm", "https");
             }
         });
+    }
+
+    @Test
+    void retriesKafkaAuthenticationErrorsOnBothListeners() {
+        contextRunner.run(context -> assertAuthRetryInterval(context, Duration.ofSeconds(10)));
+        contextRunner.withPropertyValues("pulsestream.kafka.consumer.auth-exception-retry-interval=3s")
+                .run(context -> assertAuthRetryInterval(context, Duration.ofSeconds(3)));
+    }
+
+    private static void assertAuthRetryInterval(ApplicationContext context, Duration expected) {
+        for (var name : List.of("telemetryKafkaListenerContainerFactory", "dlqKafkaListenerContainerFactory")) {
+            assertThat(context.getBean(name, ConcurrentKafkaListenerContainerFactory.class)
+                    .getContainerProperties().getAuthExceptionRetryInterval()).isEqualTo(expected);
+        }
     }
 
     @Test

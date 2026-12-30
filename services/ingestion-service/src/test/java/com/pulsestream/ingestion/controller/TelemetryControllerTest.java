@@ -5,6 +5,7 @@ import com.pulsestream.ingestion.exception.TelemetryPublishingException;
 import com.pulsestream.ingestion.mapper.TelemetryEventMapper;
 import com.pulsestream.ingestion.model.TelemetryEvent;
 import com.pulsestream.ingestion.service.KafkaProducerService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.OpenTelemetry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 
 import static org.mockito.Mockito.mock;
@@ -30,6 +32,11 @@ class TelemetryControllerTest {
     @TestConfiguration
     static class TracingTestConfig {
         @Bean
+        SimpleMeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
+        }
+
+        @Bean
         OpenTelemetry openTelemetry() {
             return OpenTelemetry.noop();
         }
@@ -42,6 +49,13 @@ class TelemetryControllerTest {
     private KafkaProducerService kafkaProducerService;
 
     @Autowired
+    private SimpleMeterRegistry registry;
+
+    private double requests(String outcome) {
+        return registry.get("pulsestream.ingestion.requests").tag("outcome", outcome).counter().count();
+    }
+
+    @Autowired
     private MockMvc mockMvc;
 
     @Test
@@ -52,8 +66,10 @@ class TelemetryControllerTest {
         }
         TelemetryEvent event = tools.jackson.databind.json.JsonMapper.builder().build().readValue(fixture, TelemetryEvent.class);
         when(telemetryEventMapper.toModel(any(TelemetryIngestionRequestDto.class))).thenReturn(event);
+        double accepted = requests("accepted");
         mockMvc.perform(post("/api/v1/events").contentType(MediaType.APPLICATION_JSON).content(fixture))
                 .andExpect(status().isAccepted());
+        assertThat(requests("accepted")).isEqualTo(accepted + 1);
         verify(kafkaProducerService).publishTelemetryEvent(event);
     }
 
@@ -63,11 +79,13 @@ class TelemetryControllerTest {
         try (var input = getClass().getResourceAsStream("/contracts/fixtures/raw-v1.json")) {
             fixture = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
-        for (String body : new String[] {fixture.replace("1.0", "2.0"),
+        double rejected = requests("rejected");
+        for (String body : new String[] {"{", fixture.replace("1.0", "2.0"),
                 fixture.replace("telemetry.reading", "telemetry.processed")}) {
             mockMvc.perform(post("/api/v1/events").contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest());
         }
+        assertThat(requests("rejected")).isEqualTo(rejected + 3);
         verifyNoInteractions(telemetryEventMapper, kafkaProducerService);
     }
 
@@ -165,6 +183,7 @@ class TelemetryControllerTest {
         TelemetryEvent telemetryEvent = mock(TelemetryEvent.class);
         when(telemetryEventMapper.toModel(any(TelemetryIngestionRequestDto.class)))
                 .thenReturn(telemetryEvent);
+        double failed = requests("failed");
         doThrow(new TelemetryPublishingException(
                 "Failed to publish telemetry event to Kafka",
                 new RuntimeException("broker unavailable")
@@ -180,6 +199,7 @@ class TelemetryControllerTest {
                         .value("Telemetry event could not be accepted because publishing is currently unavailable."));
 
         verify(telemetryEventMapper).toModel(any(TelemetryIngestionRequestDto.class));
+        assertThat(requests("failed")).isEqualTo(failed + 1);
         verify(kafkaProducerService).publishTelemetryEvent(telemetryEvent);
     }
 }

@@ -9,6 +9,7 @@ import com.pulsestream.processor.service.DlqReplayPartitionRange;
 import com.pulsestream.processor.service.DlqReplayService;
 import com.pulsestream.processor.service.DlqReplaySession;
 import com.pulsestream.processor.service.ReplayEventPublisher;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,7 +59,7 @@ class DeadLetterEventConsumerTest {
 
     @BeforeEach
     void setUp() {
-        replaySession = new DlqReplaySession();
+        replaySession = new DlqReplaySession(new SimpleMeterRegistry());
         consumer = new DeadLetterEventConsumer(replayEventPublisher, replaySession, dlqReplayService);
     }
 
@@ -208,7 +209,7 @@ class DeadLetterEventConsumerTest {
 
         @Bean
         DlqReplaySession dlqReplaySession() {
-            return new DlqReplaySession();
+            return new DlqReplaySession(new SimpleMeterRegistry());
         }
 
         @Bean

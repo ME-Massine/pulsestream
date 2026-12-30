@@ -136,4 +136,4 @@ Confirm-Condition `
     -FailureMessage "The HPA reports no current value for http_requests_per_second. The metric exists in the API but this HPA has not read it: check that the metric name in the manifest matches the adapter rule exactly"
 
 Write-Host "[ok] custom-metrics autoscaling validation completed in namespace '$Namespace'."
-Write-Host "     Consumer lag (kafka_consumergroup_lag) is not expected to resolve yet: nothing exports it until #272, and no HPA consumes it until #269."
+Write-Host "     Consumer lag is collected by Kafka Exporter. Validate it with validate-prometheus-kubernetes.ps1 after seeding the processor group."

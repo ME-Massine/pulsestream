@@ -127,7 +127,10 @@ Two differences remain, both consequences of pods being plural where a Compose c
 
 The same test holds the two sets to the same structure — same UIDs, titles, panel IDs, query counts — so a panel added to one and forgotten in the other fails without a cluster.
 
-**Only the scraped jobs appear.** `ingestion-service` and `query-service` are scraped; `telemetry-processor` is not, because its actuator surface is bound to `127.0.0.1` on its management port and is unreachable over the pod network. It is therefore absent from the `job` variable in `Service Health`, and that is a property of the scrape config, not of these dashboards.
+**Telemetry Pipeline** uses the application's domain metrics and
+`kafka-exporter` lag. The processor is scraped on `8082/metrics`. See the
+[pipeline metric contract](../../../../docs/architecture/pipeline-metrics.md)
+for panel interpretation and verification.
 
 ## Editing a dashboard
 

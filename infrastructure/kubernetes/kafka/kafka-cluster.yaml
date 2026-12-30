@@ -104,6 +104,23 @@ spec:
                     matchLabels:
                       strimzi.io/cluster: pulsestream
                   topologyKey: kubernetes.io/hostname
+  # Exports the processor group's lag on the raw topic to Prometheus (#272). The
+  # operator connects it to the brokers over the internal replication listener
+  # with its own client certificate, so it needs no KafkaUser or ACL.
+  kafkaExporter:
+    groupRegex: '^telemetry-processor$'
+    topicRegex: '^telemetry[.]events[.]raw$'
+    showAllOffsets: true
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+
+  # The Topic Operator reconciles the KafkaTopic resources in topics.yaml. The
+  # User Operator reconciles the service identities and ACLs in users.yaml.
   entityOperator:
     topicOperator: {}
     userOperator: {}

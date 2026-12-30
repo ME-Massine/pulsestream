@@ -1,5 +1,7 @@
 package com.pulsestream.query.exception;
 
+import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -16,23 +18,28 @@ public class QueryExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(QueryExceptionHandler.class);
 
     @ExceptionHandler(InvalidQueryException.class)
-    public ResponseEntity<ProblemDetail> invalidQuery(InvalidQueryException ex) {
-        return problem(HttpStatus.BAD_REQUEST, ex.getMessage());
+    public ResponseEntity<ProblemDetail> invalidQuery(InvalidQueryException ex, HttpServletRequest request) {
+        return problem(HttpStatus.BAD_REQUEST, ex.getMessage(), request);
     }
 
     @ExceptionHandler(TenantIdentityException.class)
-    public ResponseEntity<ProblemDetail> missingIdentity(TenantIdentityException ex) {
-        return problem(HttpStatus.UNAUTHORIZED, ex.getMessage());
+    public ResponseEntity<ProblemDetail> missingIdentity(TenantIdentityException ex, HttpServletRequest request) {
+        return problem(HttpStatus.UNAUTHORIZED, ex.getMessage(), request);
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
-    public ResponseEntity<ProblemDetail> databaseUnavailable(Exception ex) {
+    public ResponseEntity<ProblemDetail> databaseUnavailable(Exception ex, HttpServletRequest request) {
         log.warn("Processed telemetry database access failed", ex);
-        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Processed telemetry is temporarily unavailable.");
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Processed telemetry is temporarily unavailable.", request);
     }
 
-    private ResponseEntity<ProblemDetail> problem(HttpStatus status, String detail) {
-        return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
-                .body(ProblemDetail.forStatusAndDetail(status, detail));
+    /**
+     * Builds the documented {@code Problem} response. Spring Framework 7.1 no longer derives
+     * {@code instance} from the request, so the request path, without its query string, is set here.
+     */
+    public static ResponseEntity<ProblemDetail> problem(HttpStatus status, String detail, HttpServletRequest request) {
+        var body = ProblemDetail.forStatusAndDetail(status, detail);
+        body.setInstance(URI.create(request.getRequestURI()));
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
     }
 }

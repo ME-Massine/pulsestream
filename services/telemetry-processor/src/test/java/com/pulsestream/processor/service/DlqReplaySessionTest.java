@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +20,7 @@ class DlqReplaySessionTest {
 
     @Test
     void shouldReplayOnlySelectedRecordsInsideTheTriggerTimeRange() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         session.begin(
                 Set.of("evt-1"),
                 Map.of(PARTITION, new DlqReplayPartitionRange(3, 5))
@@ -33,7 +34,7 @@ class DlqReplaySessionTest {
 
     @Test
     void shouldClaimCompletionOnlyAfterEveryTriggerTimeOffsetIsProcessed() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         session.begin(
                 Set.of("evt-1"),
                 Map.of(PARTITION, new DlqReplayPartitionRange(3, 5))
@@ -50,7 +51,7 @@ class DlqReplaySessionTest {
 
     @Test
     void shouldClaimIdleFallbackStopOnlyOnceWhileActive() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         assertThat(session.claimIdleFallbackStop(List.of(PARTITION))).isFalse();
 
         session.begin(
@@ -65,7 +66,7 @@ class DlqReplaySessionTest {
 
     @Test
     void shouldNotClaimIdleFallbackStopWhileAnotherPartitionIsStillScanning() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         session.begin(
                 Set.of("evt-1"),
                 Map.of(
@@ -88,7 +89,7 @@ class DlqReplaySessionTest {
 
     @Test
     void shouldClaimIdleFallbackStopWhenIdleChildCoversTheOnlyUnscannedPartition() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         session.begin(
                 Set.of("evt-1"),
                 Map.of(
@@ -105,7 +106,7 @@ class DlqReplaySessionTest {
 
     @Test
     void clearScopedToARunShouldNotWipeANewerRun() {
-        DlqReplaySession session = new DlqReplaySession();
+        DlqReplaySession session = new DlqReplaySession(new SimpleMeterRegistry());
         session.begin(
                 Set.of("evt-1"),
                 Map.of(PARTITION, new DlqReplayPartitionRange(3, 5))

@@ -52,6 +52,10 @@ param(
     # Skip either when it is being run on its own, to avoid a redundant pass.
     [switch] $SkipIngress,
     [switch] $SkipKafka,
+    # Secret of the KafkaUser the Kafka leg authenticates with, normally the
+    # temporary kafka-diagnostics user from kafka/production-credentials.md.
+    # Required unless -SkipKafka is passed.
+    [string] $KafkaUserSecret,
     # Opt out of the database leg entirely (endpoint + live probe). Only for
     # environments where Postgres is deliberately not deployed; such a run is
     # explicitly not acceptance evidence for #146.
@@ -60,6 +64,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Checked before anything else: the Kafka leg runs last, and discovering the
+# missing credential there would waste every leg before it.
+if (-not $SkipKafka -and [string]::IsNullOrWhiteSpace($KafkaUserSecret)) {
+    throw "The Kafka leg needs an authenticated client. Pass -KafkaUserSecret <secret> (see infrastructure/kubernetes/kafka/production-credentials.md), or -SkipKafka to validate the other legs only."
+}
 
 Import-Module (Join-Path $PSScriptRoot "lib\PulseStreamValidation.psm1") -Force
 Import-Module (Join-Path $PSScriptRoot "lib\PulseStreamKubernetes.psm1") -Force
@@ -312,16 +322,19 @@ if ($SkipDatabase) {
 #    without re-implementing their probes. A leg that fails throws a terminating
 #    error which, under $ErrorActionPreference = "Stop", aborts this run too - so
 #    the overall exit code reflects every leg, not just the internal checks.
+$commonArguments = @{ Namespace = $Namespace; TimeoutSeconds = $TimeoutSeconds }
 $delegatedLegs = @(
     [pscustomobject]@{
-        Name   = "External ingress to ingestion-service (#145)"
-        Script = "validate-ingestion-external-access.ps1"
-        Skip   = [bool] $SkipIngress
+        Name      = "External ingress to ingestion-service (#145)"
+        Script    = "validate-ingestion-external-access.ps1"
+        Arguments = $commonArguments
+        Skip      = [bool] $SkipIngress
     }
     [pscustomobject]@{
-        Name   = "Kafka connectivity from services (#142)"
-        Script = "validate-kafka-broker-health.ps1"
-        Skip   = [bool] $SkipKafka
+        Name      = "Kafka connectivity from services (#142)"
+        Script    = "validate-kafka-broker-health.ps1"
+        Arguments = $commonArguments + @{ KafkaUserSecret = $KafkaUserSecret }
+        Skip      = [bool] $SkipKafka
     }
 )
 
@@ -341,7 +354,8 @@ foreach ($leg in $delegatedLegs) {
     }
 
     Write-Host "--- Delegating '$($leg.Name)' to $($leg.Script) ---"
-    & (Join-Path $PSScriptRoot $leg.Script) -Namespace $Namespace -TimeoutSeconds $TimeoutSeconds
+    $legArguments = $leg.Arguments
+    & (Join-Path $PSScriptRoot $leg.Script) @legArguments
     Write-Host "[ok] '$($leg.Name)' validated by $($leg.Script)"
     $covered.Add($leg.Name)
 }

@@ -104,7 +104,7 @@ class DeliveryIntegrationTest {
         return new TelemetryDeliveryService(manager, writer, normalizer, state, properties, json,
                 new ClassificationCoordinator(jdbc,
                     new TelemetryProcessingService(new ProcessedTelemetryPersistenceService(new ProcessedTelemetryWriteRepository(named))),
-                    new AnomalyProcessingService(new AnomalyPersistenceService(new AnomalyRepository(named, mapper), metrics)), writer, properties, json));
+                    new AnomalyProcessingService(new AnomalyPersistenceService(new AnomalyRepository(named, mapper), metrics)), writer, properties, json), metrics);
     }
 
     private OutboxDispatcher dispatcher(KafkaTemplate<String, String> sender) {
@@ -128,6 +128,9 @@ class DeliveryIntegrationTest {
         assertRevision("transition", 5, "NORMAL");
         assertThat(count("anomalies")).isZero();
         assertThat(count("delivery_outbox")).isEqualTo(7);
+        assertThat(metrics.get("pulsestream.events.processed").tag("classification", "normal").counter().count()).isEqualTo(3);
+        assertThat(metrics.get("pulsestream.events.processed").tag("classification", "anomalous").counter().count()).isEqualTo(2);
+        assertThat(metrics.get("pulsestream.processing.duration").tag("outcome", "duplicate").timer().count()).isEqualTo(2);
         for (var row : jdbc.queryForList("SELECT destination, payload FROM platform.delivery_outbox")) {
             String schema = row.get("destination").toString().endsWith("anomalies") ? "anomaly" : "processed";
             com.pulsestream.processor.contract.ContractAssertions.valid("schemas/" + schema + "/v2.schema.json", row.get("payload").toString());
@@ -646,6 +649,7 @@ class DeliveryIntegrationTest {
         assertThat(count("delivery_outbox")).isEqualTo(1);
         due();
         dispatcher(kafka).dispatch();
+        assertThat(publications("dlq", "success")).isEqualTo(1);
         var dlqJson = read("telemetry.events.dlq", "invalid", 1).getFirst();
         com.pulsestream.processor.contract.ContractAssertions.valid("schemas/dead-letter/v1.schema.json", dlqJson);
 
@@ -654,6 +658,10 @@ class DeliveryIntegrationTest {
         assertThatThrownBy(() -> delivery.consume(record(1, event, new RecordHeaders())))
                 .isInstanceOf(DataAccessResourceFailureException.class);
         assertThat(count("processing_receipts")).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.raw.events.consumed").counter().count()).isEqualTo(3);
+        assertThat(metrics.get("pulsestream.persistence").tag("outcome", "success").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.persistence").tag("outcome", "failure").counter().count()).isEqualTo(1);
+        assertThat(metrics.get("pulsestream.processing.duration").tag("outcome", "failed").timer().count()).isEqualTo(1);
     }
 
     @Test void serializationFailureRollsBackNormalOutcomeAndDlqFallbackIsValidJson() {
@@ -689,6 +697,13 @@ class DeliveryIntegrationTest {
         assertThat(metrics.get("pulsestream.delivery.retries").counter().count()).isEqualTo(1);
         assertThat(metrics.get("pulsestream.delivery.recovered").counter().count()).isEqualTo(1);
         assertThat(metrics.get("pulsestream.delivery.failures").counter().count()).isEqualTo(1);
+        assertThat(publications("processed", "failure")).isEqualTo(1);
+        assertThat(publications("processed", "retry")).isEqualTo(1);
+        assertThat(publications("processed", "success")).isEqualTo(2);
+    }
+
+    private double publications(String destination, String outcome) {
+        return metrics.get("pulsestream.publications").tags("destination", destination, "outcome", outcome).counter().count();
     }
 
     @Test void crashAfterBrokerAckBeforeDatabaseMarkerCausesDocumentedDuplicateAndRecovers() {
@@ -700,6 +715,7 @@ class DeliveryIntegrationTest {
         jdbc.execute("CREATE TRIGGER fail_marker BEFORE UPDATE ON platform.delivery_outbox FOR EACH ROW EXECUTE FUNCTION platform.reject_marker()");
         assertThatThrownBy(() -> dispatcher(kafka).dispatch()).isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThat(pending()).isEqualTo(1);
+        assertThat(publications("processed", "success")).isZero();
         jdbc.execute("DROP TRIGGER fail_marker ON platform.delivery_outbox");
         dispatcher(kafka).dispatch();
         assertThat(pending()).isZero();

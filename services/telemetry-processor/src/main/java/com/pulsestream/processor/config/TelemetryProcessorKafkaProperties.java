@@ -105,6 +105,8 @@ public class TelemetryProcessorKafkaProperties {
 
         private java.time.Duration dlqReplayIdleTimeout = java.time.Duration.ofSeconds(30);
 
+        private java.time.Duration authExceptionRetryInterval = java.time.Duration.ofSeconds(10);
+
         private Map<String, String> properties = new LinkedHashMap<>();
 
         public String getGroupId() {
@@ -161,6 +163,14 @@ public class TelemetryProcessorKafkaProperties {
 
         public void setDlqReplayIdleTimeout(java.time.Duration dlqReplayIdleTimeout) {
             this.dlqReplayIdleTimeout = dlqReplayIdleTimeout;
+        }
+
+        public java.time.Duration getAuthExceptionRetryInterval() {
+            return authExceptionRetryInterval;
+        }
+
+        public void setAuthExceptionRetryInterval(java.time.Duration authExceptionRetryInterval) {
+            this.authExceptionRetryInterval = authExceptionRetryInterval;
         }
 
         public Map<String, String> getProperties() {
