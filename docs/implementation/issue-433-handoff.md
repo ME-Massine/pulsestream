@@ -1,7 +1,7 @@
-# Release path handoff
+# Issue #433 implementation handoff
 
 Owner: `@ME-Massine`.
-Issue: none open covers this work; create one from the text below and use its number for `<N>`.
+Issue: [#433](https://github.com/ME-Massine/pulsestream/issues/433).
 Branch: `fix/restore-release-path`, based on `origin/main` at `a599a9d`.
 Related: #254, #273 (PR #412), #275 (PR #413), #278.
 
@@ -79,35 +79,21 @@ After merge: confirm a green **Publish images** run for all three services, then
 ## Git commands
 
 Run these in the worktree of `fix/restore-release-path`, not in the main checkout.
-Replace `<N>` first.
 
 ```powershell
 Set-Location ../pulsestream-release-path   # from the main checkout
 git branch --show-current                  # must print fix/restore-release-path
 git diff --check
 git add -- .github/rulesets/README.md .github/rulesets/main-branch-protection.json .github/workflows/ci.yml .github/workflows/release-promotion.yml
-git add -- .gitignore CONTRIBUTING.md PROJECT_STATE.md docs/api/processed-telemetry.md docs/architecture/release-and-promotion.md docs/diagrams/kubernetes-deployment.md docs/implementation/release-path-handoff.md
+git add -- .gitignore CONTRIBUTING.md PROJECT_STATE.md docs/api/processed-telemetry.md docs/architecture/release-and-promotion.md docs/diagrams/kubernetes-deployment.md docs/implementation/issue-433-handoff.md
 git add -- infrastructure/kubernetes/examples infrastructure/kubernetes/overlays/ingestion-development infrastructure/kubernetes/ingestion-service infrastructure/kubernetes/query-service infrastructure/kubernetes/telemetry-processor
 git add -- docs/security.md
 git add -- scripts/validate-end-to-end.ps1 scripts/validate-ingestion-external-access.ps1 scripts/tests/test-applied-manifest-safety.ps1 scripts/tests/test-security-publishing.ps1
 git add -- services/ingestion-service/pom.xml services/ingestion-service/src services/telemetry-processor/pom.xml
 git diff --cached --stat
-git commit -m "fix(release): restore ingestion publishing and the image release path (#<N>)"
+git commit -m "fix(release): restore ingestion publishing and the image release path (#433)"
 git push -u origin fix/restore-release-path
 ```
-
-## Issue text
-
-Title: `[Bug]: main rejects every telemetry event and cannot publish images`
-
-> Ingestion on `main` returns 503 for every event because Kafka client 4 rejects the
-> producer configuration. Image publication has failed since 2026-10-10 on fixable HIGH
-> vulnerabilities that pull requests do not scan for. The documented deploy and
-> rollback commands also replace the database Secrets with placeholders.
->
-> Done when: a valid event returns 202 and is stored on the committed manifests, checked
-> by tests on every pull request; pull requests apply the publication scan; the
-> documented apply set contains no Secret, placeholder, or NodePort.
 
 ## PR text
 
@@ -118,7 +104,7 @@ Title: `fix(release): restore ingestion publishing and the image release path`
 Ingestion on `main` rejects every event, and the ingestion and processor images cannot be published. This restores both, and adds the checks that would have caught them.
 
 ## Related Issue
-Closes #<N>
+Closes #433
 
 ## Changes
 - Set `linger.ms` to 0 and cap `max.block.ms` at the publish timeout for both ingestion producers
@@ -134,7 +120,7 @@ Closes #<N>
 - Trivy with the publication settings: 0 findings on all three images, 4 HIGH before on ingestion and processor
 - End-to-end run on kind: 202 and one row after 0.3 s, with NetworkPolicies enforced; an image built from `main` returns 503
 
-Operating effects, review needs, and follow-up steps: `docs/implementation/release-path-handoff.md`.
+Operating effects, review needs, and follow-up steps: `docs/implementation/issue-433-handoff.md`.
 
 ## Checklist
 - [x] Code builds successfully
