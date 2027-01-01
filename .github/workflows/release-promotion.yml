@@ -58,6 +58,7 @@ env:
     PowerShell checks (pwsh)
     PowerShell checks (powershell)
     PowerShell cluster-dependent tests
+    End-to-end pipeline
   SERVICES: ingestion-service telemetry-processor query-service
 
 # Two dispatches for the same version must not race through the preflight and

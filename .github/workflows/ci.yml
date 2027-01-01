@@ -186,6 +186,82 @@ jobs:
         shell: pwsh
         run: ./scripts/validate-container-images.ps1 -Network bridge -TimeoutSeconds 120
 
+      # Same settings as the scan in publish-images.yml, so a pull request fails
+      # here rather than blocking publication after it has merged.
+      - name: Scan ingestion-service
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: pulsestream/ingestion-service:local
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Scan telemetry-processor
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: pulsestream/telemetry-processor:local
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Scan query-service
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: pulsestream/query-service:local
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+  # The other jobs test one service at a time. This one sends an event through
+  # the HTTP API, Kafka, and the processor into PostgreSQL, on the committed
+  # manifests.
+  end-to-end:
+    name: End-to-end pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      KIND_VERSION: v0.29.0
+      # Built for this kind version. The v1.30.0 image predates NetworkPolicy
+      # support in kind's default network, so policies would be ignored.
+      KIND_NODE_IMAGE: kindest/node:v1.30.13@sha256:397209b3d947d154f6641f2d0ce8d473732bd91c87d9575ade99049aa33cd648
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Start a disposable cluster
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 3 --retry-delay 2 --retry-all-errors \
+            -o "${RUNNER_TEMP}/kind" \
+            "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x "${RUNNER_TEMP}/kind"
+          "${RUNNER_TEMP}/kind" create cluster \
+            --name pulsestream-e2e \
+            --image "${KIND_NODE_IMAGE}" \
+            --wait 90s
+
+      - name: Deliver one event from the HTTP API to PostgreSQL
+        shell: pwsh
+        run: ./scripts/validate-end-to-end.ps1 -Context kind-pulsestream-e2e -KindPath "$env:RUNNER_TEMP/kind"
+
+      - name: Remove the disposable cluster
+        if: always()
+        shell: bash
+        run: |
+          if [ -x "${RUNNER_TEMP}/kind" ]; then
+            "${RUNNER_TEMP}/kind" delete cluster --name pulsestream-e2e \
+              || echo "::warning::kind cleanup failed."
+          fi
+
   published-image-runtime-validation:
     name: Published image runtime validation
     runs-on: ubuntu-latest

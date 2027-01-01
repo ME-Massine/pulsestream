@@ -288,7 +288,10 @@ docker buildx imagetools inspect \
    and a `release/<version>` pull request is opened.
 4. Review and merge that pull request. The manifests on `main` now reference the
    released digests.
-5. Apply the manifest set:
+5. Apply the manifest set. The real `telemetry-processor-secret` and
+   `query-service-secret` must already exist; these directories contain no Secret
+   and no externally exposed Service, so applying them leaves credentials and
+   exposure unchanged:
 
    ```bash
    kubectl apply -f infrastructure/kubernetes/ingestion-service/
@@ -346,8 +349,24 @@ kubectl apply -f infrastructure/kubernetes/telemetry-processor/
 kubectl apply -f infrastructure/kubernetes/query-service/
 ```
 
-Then restore the working tree (`git checkout HEAD -- infrastructure/kubernetes/`)
-and open a pull request reverting the promotion, so `main` describes what is
+Older commits keep three unsafe files inside the service directories. If step 1
+brought them back, delete them before step 3. Otherwise the apply replaces the live
+credentials with placeholders and opens the unauthenticated NodePort:
+
+```bash
+rm -f infrastructure/kubernetes/telemetry-processor/secret.example.yaml \
+  infrastructure/kubernetes/query-service/secret.example.yaml \
+  infrastructure/kubernetes/ingestion-service/service-nodeport.yaml
+```
+
+Then restore the working tree and the index. `git checkout HEAD -- <path>` is not
+enough, because it keeps files that exist only in the older commit:
+
+```bash
+git restore --source=HEAD --staged --worktree -- infrastructure/kubernetes/
+```
+
+Finally, open a pull request reverting the promotion, so `main` describes what is
 actually running.
 
 Both digests remain in the registry — a rollback needs nothing rebuilt, which is
@@ -356,6 +375,16 @@ the whole reason releases are pinned by digest.
 ---
 
 ## What CI enforces
+
+`scripts/tests/test-applied-manifest-safety.ps1` reads every directory that the
+documentation tells an operator to `kubectl apply`, and fails if one contains a
+Secret, a `REPLACE_ME` placeholder, or anything that exposes a workload outside the
+cluster.
+
+The **End-to-end pipeline** job applies the committed manifests to a disposable kind
+cluster, with images built from the same commit, and follows one event from the HTTP
+API to PostgreSQL. It also checks that the NetworkPolicies are enforced and that the
+documented query role can read its tables.
 
 The **Release manifest consistency** job in
 [`ci.yml`](../../.github/workflows/ci.yml) runs

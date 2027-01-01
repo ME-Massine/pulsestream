@@ -4,7 +4,7 @@
 # service per environment without editing or rebuilding the Deployment, keeping
 # the Deployment manifest reusable.
 #
-# Database credentials belong in query-service-secret (secret.example.yaml).
+# Database credentials belong in query-service-secret (../examples/query-service/).
 #
 # Keys use the container's environment-variable names; the application binds
 # them through Spring relaxed binding (application.yml).

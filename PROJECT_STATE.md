@@ -185,6 +185,8 @@ The Phase 6 live-deployment evidence required to begin Phase 7 is not yet record
 *   Device simulator tooling.
 *   Missing-heartbeat anomaly detection.
 *   End-to-end validation of the committed Kubernetes manifests against a live target cluster.
+    CI applies them to a disposable kind cluster with images built from the same
+    commit; that does not cover the target cluster or the pinned release images.
 
 ---
 

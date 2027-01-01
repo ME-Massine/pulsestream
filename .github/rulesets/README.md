@@ -36,6 +36,7 @@ silently stops being protected.
 | `Kubernetes manifests` | `kubernetes-manifests` |
 | `PowerShell checks (<edition>)` | `powershell-checks` (one per edition) |
 | `PowerShell cluster-dependent tests` | `powershell-cluster-tests` |
+| `End-to-end pipeline` | `end-to-end` |
 
 `scripts/tests/test-release-promotion.ps1` compares the job names in all four
 workflows with this ruleset. It also compares the CI and CodeQL jobs

@@ -10,10 +10,11 @@ and SELECT on the anomalies table.
    the ConfigMap URL and NetworkPolicy for the actual destination.
 2. Start the telemetry processor and confirm successful schema migrations.
 3. Create a dedicated query login with CONNECT, schema USAGE and SELECT on
-   `platform.processed_telemetry` and `platform.anomalies` only.
+   `platform.processed_telemetry`, `platform.anomalies` and
+   `platform.event_classifications` only.
 4. Provision `query-service-secret` out of band with
    `PULSESTREAM_POSTGRES_USERNAME` and `PULSESTREAM_POSTGRES_PASSWORD` as shown in
-   `secret.example.yaml`. Never apply or commit placeholder or real credentials.
+   [`../examples/query-service/secret.example.yaml`](../examples/query-service/secret.example.yaml). Never apply or commit placeholder or real credentials.
 5. Apply the ConfigMap, Deployment, Service and query NetworkPolicy.
 
 `/readyz` requires database connectivity; `/livez` does not. The API requires an

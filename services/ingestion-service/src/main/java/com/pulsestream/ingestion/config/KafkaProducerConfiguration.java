@@ -36,6 +36,7 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        boundPublishing(producerProperties, kafkaProperties);
 
         // Preserve partition order even when a send is retried.
         producerProperties.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 1);
@@ -80,6 +81,7 @@ public class KafkaProducerConfiguration {
                 Math.toIntExact(kafkaProperties.getProducer().getDeliveryTimeout().toMillis())
         );
         producerProperties.putAll(kafkaProperties.getProducer().getProperties());
+        boundPublishing(producerProperties, kafkaProperties);
 
         return new DefaultKafkaProducerFactory<>(producerProperties);
     }
@@ -89,5 +91,23 @@ public class KafkaProducerConfiguration {
             ProducerFactory<String, String> dlqProducerFactory
     ) {
         return new KafkaTemplate<>(dlqProducerFactory);
+    }
+
+    /**
+     * Limits how long one publish can hold an HTTP request. {@code KafkaTemplate.send} waits for metadata
+     * and buffer space before it returns a future. That wait gets the publish timeout as its limit, and
+     * awaiting the future is limited separately, so one publish can take up to twice the timeout.
+     */
+    private static void boundPublishing(
+            Map<String, Object> producerProperties,
+            PulsestreamKafkaProperties kafkaProperties
+    ) {
+        long timeout = kafkaProperties.getProducer().getPublishTimeout().toMillis();
+        if (timeout <= 0) {
+            throw new IllegalArgumentException("Kafka producer publish timeout must be positive");
+        }
+        producerProperties.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, timeout);
+        // Sends are awaited individually; Kafka's default linger must not exceed the 30s delivery budget.
+        producerProperties.putIfAbsent(ProducerConfig.LINGER_MS_CONFIG, 0);
     }
 }
