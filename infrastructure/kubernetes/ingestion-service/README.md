@@ -9,9 +9,9 @@ Manifests for the `PulseStream` REST ingest gateway, and the documented way to r
 | `hpa-runtime-verification.md` | Recorded cluster run of the HPA: scale-up under load and return to `minReplicas`. |
 | `configmap.yaml` | Non-sensitive runtime configuration consumed via `envFrom`. |
 | `service.yaml` | `ClusterIP` Service `ingestion-service` — the in-cluster DNS name other services call. |
-| `service-nodeport.yaml` | `NodePort` Service `ingestion-service-external` — the external entry point. |
+| [`../overlays/ingestion-development/service-nodeport.yaml`](../overlays/ingestion-development/service-nodeport.yaml) | `NodePort` Service `ingestion-service-external` — the external entry point for development and evaluation clusters. Not part of this directory. |
 
-Apply the directory as a whole:
+Apply the directory as a whole. It contains only the in-cluster workload and opens no external port:
 
 ```bash
 kubectl apply -f infrastructure/kubernetes/ingestion-service/
@@ -19,7 +19,19 @@ kubectl apply -f infrastructure/kubernetes/ingestion-service/
 
 ## Exposure method: NodePort
 
-External clients reach the ingest API through the `NodePort` Service `ingestion-service-external`, on **port 30081 of any cluster node**:
+The NodePort serves plain HTTP without authentication, so it is opt-in. On a development or evaluation cluster, apply it explicitly:
+
+```bash
+kubectl apply -f infrastructure/kubernetes/overlays/ingestion-development/service-nodeport.yaml
+```
+
+Removing the file from this directory does not delete a Service that was applied earlier. On a cluster that must not expose it:
+
+```bash
+kubectl delete service ingestion-service-external --ignore-not-found
+```
+
+External clients then reach the ingest API through the `NodePort` Service `ingestion-service-external`, on **port 30081 of any cluster node**:
 
 ```text
 http://<node-ip>:30081/api/v1/events

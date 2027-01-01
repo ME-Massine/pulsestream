@@ -60,8 +60,8 @@ spec:
           # (Kafka/Postgres endpoints, log levels) come from the ConfigMap
           # (configmap.yaml); the sensitive datasource username/password come
           # from the telemetry-processor-secret Secret. That Secret is NOT
-          # committed — it is provisioned out-of-band (see secret.example.yaml
-          # for the required name/keys), so no credential is hardcoded in this
+          # committed — it is provisioned out-of-band (see
+          # ../examples/telemetry-processor/ for the required name/keys), so no credential is hardcoded in this
           # repository and the manifest stays reusable across environments.
           envFrom:
             - configMapRef:

@@ -61,6 +61,11 @@ The workflow runs these checks:
   artifacts and summarized in the job output.
 - All service Dockerfiles built and started through the existing container
   validation script, including non-root and health probes.
+- A Trivy scan of each of those images with the settings that gate publication:
+  a HIGH or CRITICAL vulnerability with an available fix fails the pull request.
+- An end-to-end run on a disposable kind cluster: the committed manifests are
+  applied as documented, and one event posted to the ingestion API must return
+  202 and appear in PostgreSQL within 30 seconds.
 - Docker Compose configuration validation.
 - Strict Kubernetes schema validation, including Strimzi custom resources.
 - PowerShell parsing and regression tests on PowerShell 7 and Windows

@@ -8,18 +8,15 @@ Manifests for the `PulseStream` stream consumer, and the documented way to obser
 | `hpa.yaml` | `HorizontalPodAutoscaler` scaling the Deployment between 2 and 3 replicas on CPU utilization. |
 | `configmap.yaml` | Non-sensitive runtime configuration consumed via `envFrom`. |
 | `service.yaml` | `ClusterIP` Service `telemetry-processor` — the in-cluster DNS name for probes and metrics. |
-| `secret.example.yaml` | Shape of the `telemetry-processor-secret` Secret. Provisioned out-of-band; the real Secret is never committed. |
+| [`../examples/telemetry-processor/secret.example.yaml`](../examples/telemetry-processor/secret.example.yaml) | Shape of the `telemetry-processor-secret` Secret. Provisioned out-of-band; the real Secret is never committed. |
 
-Apply the safe manifests explicitly — do **not** apply the directory as a whole, since it also contains `secret.example.yaml`, and a directory-wide `apply` would create or overwrite the real `telemetry-processor-secret` with the placeholder `REPLACE_ME` credentials it holds:
+Provision the real `telemetry-processor-secret` first, out-of-band; the template shows its shape. Never apply the template itself: its values are placeholders. Then apply the directory:
 
 ```bash
-kubectl apply -f infrastructure/kubernetes/telemetry-processor/configmap.yaml \
-  -f infrastructure/kubernetes/telemetry-processor/service.yaml \
-  -f infrastructure/kubernetes/telemetry-processor/deployment.yaml \
-  -f infrastructure/kubernetes/telemetry-processor/hpa.yaml
+kubectl apply -f infrastructure/kubernetes/telemetry-processor/
 ```
 
-Provision the real `telemetry-processor-secret` separately, out-of-band, before applying the manifests above — see `secret.example.yaml` for its shape. Never `kubectl apply -f secret.example.yaml` directly.
+The template is kept outside this directory so that the command above, which upgrades and rollbacks also use, cannot overwrite the real credentials.
 
 ## PostgreSQL migrations
 

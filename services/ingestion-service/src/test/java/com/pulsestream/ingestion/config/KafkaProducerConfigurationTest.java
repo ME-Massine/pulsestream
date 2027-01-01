@@ -6,13 +6,16 @@ import com.pulsestream.ingestion.model.TelemetryEvent;
 import com.pulsestream.ingestion.model.TelemetryPayload;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.ProducerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class KafkaProducerConfigurationTest {
 
@@ -65,5 +68,33 @@ class KafkaProducerConfigurationTest {
 
         assertThat(new String(payload, StandardCharsets.UTF_8))
                 .contains("\"timestamp\":\"2026-03-31T12:00:00Z\"");
+    }
+
+    @Test
+    @DisplayName("should build producers that Kafka accepts and that block no longer than the publish timeout")
+    void shouldBuildProducersThatKafkaAccepts() {
+        PulsestreamKafkaProperties properties = new PulsestreamKafkaProperties();
+        properties.getProducer().setPublishTimeout(Duration.ofSeconds(3));
+        properties.getProducer().getProperties().put("max.block.ms", "60000");
+
+        for (ProducerFactory<?, ?> factory : List.of(
+                configuration.telemetryProducerFactory(properties, JsonMapper.builder().build()),
+                configuration.dlqProducerFactory(properties))) {
+            // The client validates its settings on construction and needs no broker for that.
+            factory.createProducer().close(Duration.ZERO);
+
+            assertThat(factory.getConfigurationProperties())
+                    .containsEntry("linger.ms", 0)
+                    .containsEntry("max.block.ms", 3000L);
+        }
+    }
+
+    @Test
+    @DisplayName("should reject a publish timeout that is not positive")
+    void shouldRejectNonPositivePublishTimeout() {
+        PulsestreamKafkaProperties properties = new PulsestreamKafkaProperties();
+        properties.getProducer().setPublishTimeout(Duration.ZERO);
+
+        assertThatIllegalArgumentException().isThrownBy(() -> configuration.dlqProducerFactory(properties));
     }
 }

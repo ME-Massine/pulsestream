@@ -112,7 +112,7 @@ grant only the read privileges below (execute as the database owner):
 ```sql
 GRANT CONNECT ON DATABASE pulsestream TO pulsestream_query;
 GRANT USAGE ON SCHEMA platform TO pulsestream_query;
-GRANT SELECT ON platform.processed_telemetry, platform.anomalies TO pulsestream_query;
+GRANT SELECT ON platform.processed_telemetry, platform.anomalies, platform.event_classifications TO pulsestream_query;
 ```
 
 The role must not own schemas/tables, inherit write-capable roles, or have
@@ -161,7 +161,7 @@ against PostgreSQL's connection budget.
 
 In Kubernetes, apply `query-service/configmap.yaml` and provision
 `query-service-secret` out of band using the keys shown in
-`query-service/secret.example.yaml`. Do not apply the example placeholders.
+`infrastructure/kubernetes/examples/query-service/secret.example.yaml`. Do not apply the example placeholders.
 Deploy after processor migration startup. PostgreSQL remains separately
 provisioned at `postgres:5432`; adapt the URL and network-policy peers together
 for another namespace or external database. The committed policy permits TCP

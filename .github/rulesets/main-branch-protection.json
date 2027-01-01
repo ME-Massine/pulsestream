@@ -55,7 +55,8 @@
           { "context": "Kubernetes manifests" },
           { "context": "PowerShell checks (pwsh)" },
           { "context": "PowerShell checks (powershell)" },
-          { "context": "PowerShell cluster-dependent tests" }
+          { "context": "PowerShell cluster-dependent tests" },
+          { "context": "End-to-end pipeline" }
         ]
       }
     }

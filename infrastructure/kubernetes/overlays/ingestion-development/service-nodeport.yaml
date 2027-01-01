@@ -11,8 +11,8 @@
 #
 # NodePort is chosen over Ingress because it needs nothing installed in the
 # cluster: an Ingress resource is inert until an ingress controller is deployed,
-# and no controller is part of this repository. See README.md in this directory
-# for the reachable address and the trade-off.
+# and no controller is part of this repository. See
+# ../../ingestion-service/README.md for the reachable address and the trade-off.
 #
 # Out of scope for #145 and intentionally absent: authentication, TLS
 # termination, and rate limiting. The port below serves plain HTTP to anything

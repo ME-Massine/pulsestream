@@ -42,6 +42,33 @@ Assert-True 'Trivy scans the local archive and fails on HIGH/CRITICAL vulnerabil
     $scan -match 'input: candidate.tar' -and $scan -match "exit-code: '1'" -and
     $scan -match 'severity: HIGH,CRITICAL' -and $scan -notmatch 'continue-on-error'
 )
+# Pull requests must meet the same bar as publication. Otherwise a vulnerable
+# dependency merges green and then blocks every release.
+$ciWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github/workflows/ci.yml') -Raw
+# Every input counts except the one naming the image, so a setting that disables
+# or narrows the scan cannot be added to one side only.
+function Get-ScanSetting {
+    param([string] $Step)
+    $action = [regex]::Match($Step, '(?m)^        uses: (?<action>\S+)').Groups['action'].Value
+    $body = [regex]::Match($Step, '(?ms)^        with:\r?\n(?<body>(?:          [^\r\n]*(?:\r?\n|\z))+)').Groups['body'].Value
+    $settings = @($body -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(image-ref|input):' } | Sort-Object)
+    return (@($action) + $settings) -join '; '
+}
+$publishSettings = Get-ScanSetting -Step $scan
+Assert-True "the publication scan settings were read ($publishSettings)" ($publishSettings -match 'trivy-action.*severity: HIGH,CRITICAL')
+Assert-True 'a setting that turns off vulnerability scanning counts as a difference' (
+    (Get-ScanSetting -Step ($scan.TrimEnd() + "`n          scanners: secret`n")) -ne $publishSettings
+)
+$imageJob = [regex]::Match($ciWorkflow, '(?ms)^  platform-container-images:\r?\n(?<body>.*?)(?=^  [a-z][\w-]*:\r?$|\z)').Groups['body'].Value
+Assert-True 'the pull request image job cannot ignore failures or change scan settings through the environment' (
+    $imageJob -match 'name: Platform container images' -and $imageJob -notmatch '(?m)^\s*(continue-on-error|env|if):'
+)
+foreach ($service in 'ingestion-service', 'telemetry-processor', 'query-service') {
+    $ciScan = [regex]::Match($imageJob, '(?ms)^      - name: Scan ' + $service + '\r?\n(?<body>.*?)(?=^      - name:|\z)').Groups['body'].Value
+    Assert-True "pull requests scan $service with the publication settings" (
+        $ciScan -match "image-ref: pulsestream/${service}:local" -and (Get-ScanSetting -Step $ciScan) -eq $publishSettings
+    )
+}
 Assert-True 'SBOM generation reads the same local archive in SPDX JSON format' (
     $sbom -match 'image: docker-archive:candidate.tar' -and $sbom -match 'format: spdx-json'
 )
